@@ -1,0 +1,287 @@
+"""Web UI: watch a run's goal tree work and steer it.
+
+    overmind serve            ->  http://127.0.0.1:8377
+
+A small JSON API over the same database the CLI uses, plus one static page.
+The server never mutates a goal tree itself while a driver is running: every
+change goes through Overmind.command(), which the driver applies on its own
+thread.  Runs started from the UI are driven by threads of this process; runs
+driven by a CLI process elsewhere are shown and steered just the same.
+
+Because the UI can start model work, every API call must carry a per-process
+token (embedded in the page) and a local Host header.
+"""
+
+from __future__ import annotations
+
+import json
+import secrets
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+from .config import Config
+from .orchestrator import Overmind
+from .report import report
+from .tree import PROVED, Tree
+
+PAGE = Path(__file__).with_name("ui.html")
+CLIP = 20000  # characters of any one tool result sent to the browser
+
+
+class ApiError(Exception):
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+
+
+class App:
+    def __init__(self, cfg: Config, factory=None):
+        """`factory()` builds an Overmind; each driver thread gets its own (own DB connection)."""
+        self.cfg = cfg
+        self.factory = factory or (lambda: Overmind(cfg, echo=lambda line: None))
+        self.om = self.factory()
+        self.token = secrets.token_urlsafe(24)
+        self.drivers: dict[str, threading.Thread] = {}
+
+    # ---------------------------------------------------------------- reads
+    def driving(self, rid: str) -> bool:
+        lock = self.om.lock(rid)
+        if lock:
+            lock.close()
+        return lock is None
+
+    def runs(self) -> list[dict]:
+        out = self.om.runs.find(order="-created")
+        for r in out:
+            r["driving"] = self.driving(r["id"])
+        return out
+
+    def snapshot(self, rid: str, after: int) -> dict:
+        om = self.om
+        run = om.runs.get(rid)
+        if not run:
+            raise ApiError(404, f"no such run: {rid}")
+        driving = self.driving(rid)
+        running = om.attempts.find({"run": rid, "status": "running"}, order="started") if driving else []
+        for a in running:
+            rows = om.db.execute(
+                "SELECT body FROM events WHERE run=? AND kind='step' AND json_extract(body,'$.job')=? "
+                "ORDER BY seq DESC LIMIT 1", (rid, a["id"]))
+            a["last_step"] = json.loads(rows[0][0])["msg"].split(":", 1)[-1].strip() if rows else ""
+        tree = Tree(om.db, rid, om.cfg.search, readonly=True)
+        tree.evaluate({a["node"] for a in running})
+        goals = []
+        for g in tree.goals.values():
+            g = dict(g)
+            g["pn"] = tree.pn.get(g["id"])
+            g["trust"] = tree.trust(g["id"]) if g["status"] == PROVED else None
+            g["can_direct"], g["can_expand"] = tree.can_direct(g), tree.can_expand(g)
+            if g["candidate"]:
+                g["candidate"] = {k: g["candidate"].get(k) for k in ("kind", "author", "text", "referees", "attempt")}
+            goals.append(g)
+        if after:
+            rows = om.db.execute("SELECT seq, ts, kind, body FROM events WHERE run=? AND seq>? ORDER BY seq", (rid, after))
+        else:
+            rows = om.db.execute("SELECT seq, ts, kind, body FROM events WHERE run=? ORDER BY seq DESC LIMIT 400", (rid,))[::-1]
+        events = [{"seq": s, "ts": t, "kind": k, "msg": json.loads(b).get("msg", k)} for s, t, k, b in rows]
+        run["driving"] = driving
+        return {"run": run, "root": tree.root["id"], "goals": goals, "strategies": list(tree.strats.values()),
+                "running": running, "events": events, "models": list(om.brains), "limits": om.cfg.search,
+                "roles": om.cfg["roles"]}
+
+    def attempts(self, rid: str, node: str) -> list[dict]:
+        tree = Tree(self.om.db, rid, self.om.cfg.search, readonly=True)
+        nodes = [node] + (tree.goals[node]["strategies"] if node in tree.goals else [])
+        out = []
+        for n in nodes:
+            out += self.om.attempts.find({"run": rid, "node": n})
+        keep = ("id", "kind", "node", "model", "status", "started", "steps", "seconds", "usage", "error")
+        brief = lambda a: {**{k: a.get(k) for k in keep}, "summary": brief_attempt(a)}
+        return sorted((brief(a) for a in out), key=lambda a: a["started"])
+
+    def attempt(self, aid: str) -> dict:
+        a = self.om.attempts.get(aid)
+        if not a:
+            raise ApiError(404, f"no such attempt: {aid}")
+        out = {k: a.get(k) for k in ("id", "kind", "node", "model", "status", "started", "steps", "seconds",
+                                     "usage", "error", "result", "lean_ok", "lean_log")}
+        out["transcript"] = []
+        if a.get("transcript"):
+            for e in self.om.cas.get_json(a["transcript"]):
+                if e["kind"] == "system":
+                    continue
+                for key in ("text", "output"):
+                    if isinstance(e.get(key), str) and len(e[key]) > CLIP:
+                        e[key] = e[key][:CLIP] + f"\n… [{len(e[key]) - CLIP} more characters]"
+                out["transcript"].append(e)
+        for label, key in (("given", "workspace"), ("left", "out_tree")):
+            out[label] = [p for p, *_ in self.om.vfs.walk(a[key])] if a.get(key) else []
+        return out
+
+    def attempt_file(self, aid: str, path: str, which: str) -> str:
+        a = self.om.attempts.get(aid)
+        tree = a and a.get("workspace" if which == "given" else "out_tree")
+        text = self.om.vfs.read_text(tree, path) if tree else None
+        if text is None:
+            raise ApiError(404, "no such file")
+        return text[: CLIP * 10]
+
+    def report(self, rid: str) -> str:
+        tree = Tree(self.om.db, rid, self.om.cfg.search, readonly=True)
+        tree.evaluate()
+        return report(tree)
+
+    # ---------------------------------------------------------------- writes
+    def new_run(self, body: dict) -> dict:
+        statement = str(body.get("statement", "")).strip()
+        if not statement:
+            raise ApiError(400, "a statement is required")
+        rid = self.om.new_run(statement, str(body.get("context", "")), (body.get("formal") or "").strip() or None,
+                              None, int(body.get("difficulty") or 6), bool(body.get("plan_first")))
+        return {"run": rid}
+
+    def start(self, rid: str, body: dict) -> dict:
+        if not self.om.runs.get(rid):
+            raise ApiError(404, f"no such run: {rid}")
+        if self.driving(rid):
+            raise ApiError(409, "this run is already being worked on")
+        max_jobs = int(body.get("max_jobs") or 0) or None
+        max_minutes = float(body.get("max_minutes") or 0) or None
+
+        def drive():
+            om = self.factory()
+            try:
+                om.run(rid, max_jobs, max_minutes)
+            except Exception as e:  # surfaced in the run's event log
+                om.db.log(rid, "driver_error", msg=f"driver stopped: {type(e).__name__}: {e}")
+                om.runs.update(rid, status="paused")
+
+        t = threading.Thread(target=drive, name=f"driver-{rid}", daemon=True)
+        self.drivers[rid] = t
+        t.start()
+        return {"started": True}
+
+    def command(self, rid: str, body: dict) -> dict:
+        op = body.get("op")
+        if op not in ("hint", "abandon", "reopen", "set", "add_strategy", "pause", "stop"):
+            raise ApiError(400, f"unknown command: {op}")
+        args = {k: v for k, v in body.items() if k != "op"}
+        try:
+            cid = self.om.command(rid, op, **args)
+        except KeyError as e:
+            raise ApiError(404, str(e)) from None
+        # If no driver was running the command has been applied already; report its fate.
+        for _ in range(15):
+            c = self.om.commands.get(cid)
+            if c["status"] != "pending":
+                break
+            time.sleep(0.1)
+        if c["status"] == "error":
+            raise ApiError(400, c.get("error", "command failed"))
+        return {"command": cid, "status": c["status"]}
+
+
+def brief_attempt(a: dict) -> str:
+    res = a.get("result")
+    if not res:
+        return (a.get("error") or "").splitlines()[0][:160] if a.get("error") else ""
+    if "outcome" in res:
+        return f"{res['outcome']}: {res.get('summary', '')}"[:300]
+    if "verdict" in res:
+        return f"{res['verdict']}: {res.get('summary', '')}"[:300]
+    return f"{len(res.get('strategies', []))} strategies proposed"
+
+
+def make_handler(app: App, allowed_hosts: set[str]):
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "overmind"
+
+        def log_message(self, *args):  # quiet
+            pass
+
+        def send(self, status: int, body, ctype: str = "application/json"):
+            data = body.encode() if isinstance(body, str) else json.dumps(body, ensure_ascii=False).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", ctype + "; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy", "default-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def handle_request(self, method: str):
+            url = urlparse(self.path)
+            q = {k: v[0] for k, v in parse_qs(url.query).items()}
+            parts = [p for p in url.path.split("/") if p]
+            try:
+                if self.headers.get("Host", "") not in allowed_hosts:
+                    raise ApiError(403, "unexpected Host header")
+                if method == "GET" and not parts:
+                    return self.send(200, PAGE.read_text().replace("__TOKEN__", app.token), "text/html")
+                if not parts or parts[0] != "api":
+                    raise ApiError(404, "not found")
+                if not secrets.compare_digest(self.headers.get("X-Overmind-Token", ""), app.token):
+                    raise ApiError(403, "missing or wrong token; reload the page")
+                body = {}
+                if method == "POST":
+                    raw = self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 2_000_000))
+                    body = json.loads(raw or b"{}")
+                    if not isinstance(body, dict):
+                        raise ApiError(400, "body must be a JSON object")
+                route = (method, *parts[1:])
+                match route:
+                    case ("GET", "runs"):
+                        out = app.runs()
+                    case ("GET", "runs", rid):
+                        out = app.snapshot(rid, int(q.get("after", 0)))
+                    case ("GET", "runs", rid, "report"):
+                        out = {"markdown": app.report(rid)}
+                    case ("GET", "runs", rid, "attempts"):
+                        out = app.attempts(rid, q.get("node", ""))
+                    case ("GET", "attempts", aid):
+                        out = app.attempt(aid)
+                    case ("GET", "attempts", aid, "file"):
+                        out = {"text": app.attempt_file(aid, q.get("path", ""), q.get("which", "left"))}
+                    case ("POST", "runs"):
+                        out = app.new_run(body)
+                    case ("POST", "runs", rid, "start"):
+                        out = app.start(rid, body)
+                    case ("POST", "runs", rid, "command"):
+                        out = app.command(rid, body)
+                    case _:
+                        raise ApiError(404, "not found")
+                self.send(200, out)
+            except ApiError as e:
+                self.send(e.status, {"error": str(e)})
+            except (KeyError, ValueError, TypeError) as e:
+                self.send(400, {"error": f"{type(e).__name__}: {e}"})
+            except BrokenPipeError:
+                pass
+
+        def do_GET(self):
+            self.handle_request("GET")
+
+        def do_POST(self):
+            self.handle_request("POST")
+
+    return Handler
+
+
+def serve(cfg: Config, host: str = "127.0.0.1", port: int = 8377) -> None:
+    app = App(cfg)
+    allowed = {f"{h}:{port}" for h in {host, "localhost", "127.0.0.1"}}
+    httpd = ThreadingHTTPServer((host, port), make_handler(app, allowed))
+    httpd.daemon_threads = True
+    print(f"Overmind UI: http://{'localhost' if host in ('127.0.0.1', '0.0.0.0') else host}:{port}")
+    if host not in ("127.0.0.1", "localhost"):
+        print("warning: listening beyond localhost; anyone who can load the page can start model work")
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        print("\nstopping (runs driven by this server stop with it and can be resumed)")
+    finally:
+        httpd.server_close()

@@ -1,0 +1,688 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Overmind</title>
+<style>
+:root {
+  --bg: #f5f5f2; --surface: #ffffff; --sunken: #ecece8; --ink: #1b1c1e; --muted: #666a71; --line: #d9d9d3;
+  --accent: #2f55d4; --ok: #1c7745; --bad: #b0342c; --warn: #8f6200; --dead: #8b8e94;
+  --ok-bg: #e4f3ea; --bad-bg: #f9e6e4; --warn-bg: #f7eccf; --accent-bg: #e5eafb; --dead-bg: #e9e9e6;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #121315; --surface: #1b1d20; --sunken: #15171a; --ink: #e7e7e4; --muted: #9a9ea6; --line: #32353a;
+    --accent: #8aa2ff; --ok: #5fc890; --bad: #f08880; --warn: #e2b35a; --dead: #777b82;
+    --ok-bg: #173325; --bad-bg: #3a1d1b; --warn-bg: #3a2f14; --accent-bg: #1f2745; --dead-bg: #26282c;
+  }
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { font: 14px/1.45 var(--sans); color: var(--ink); background: var(--bg); display: grid;
+  grid-template-rows: auto 1fr auto; grid-template-columns: 1fr minmax(340px, 30vw); overflow: hidden; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 5px 11px; cursor: pointer; }
+button:hover:not(:disabled) { border-color: var(--muted); }
+button:disabled { opacity: .45; cursor: default; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--surface); font-weight: 600; }
+button.danger { color: var(--bad); }
+button.link { border: 0; background: none; padding: 0; color: var(--accent); text-align: left; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+input, select, textarea { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; }
+textarea { width: 100%; resize: vertical; font-family: var(--mono); font-size: 13px; }
+h1, h2, h3 { margin: 0; font-weight: 600; }
+.mono { font-family: var(--mono); font-size: 12px; }
+.muted { color: var(--muted); }
+
+header { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; padding: 8px 14px;
+  background: var(--surface); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+header h1 { font-size: 15px; letter-spacing: .02em; margin-right: 6px; }
+header select { max-width: 44vw; }
+header .spacer { flex: 1; }
+#stats { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+.chip { display: inline-flex; align-items: center; gap: 5px; padding: 1px 8px; border-radius: 999px; font-size: 12px;
+  font-weight: 600; white-space: nowrap; background: var(--dead-bg); color: var(--muted); }
+.chip.proved { background: var(--ok-bg); color: var(--ok); }
+.chip.refuted, .chip.rejected { background: var(--bad-bg); color: var(--bad); }
+.chip.working, .chip.running { background: var(--accent-bg); color: var(--accent); }
+.chip.review, .chip.pending { background: var(--warn-bg); color: var(--warn); }
+
+#canvas { position: relative; overflow: hidden; background: var(--bg); cursor: grab; touch-action: none;
+  background-image: radial-gradient(var(--line) 1px, transparent 1px); background-size: 22px 22px; }
+#canvas.dragging { cursor: grabbing; }
+#world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+#edges { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+#edges path { fill: none; stroke: var(--line); stroke-width: 1.6; }
+#edges path.shared { stroke-dasharray: 5 4; }
+#edges path.won { stroke: var(--ok); stroke-width: 2.4; }
+#edges path.off { opacity: .45; }
+.node { position: absolute; text-align: left; background: var(--surface); border: 1px solid var(--line);
+  border-left: 5px solid var(--dead); border-radius: 8px; padding: 6px 9px; overflow: hidden; cursor: pointer;
+  display: flex; flex-direction: column; gap: 2px; }
+.node .st { font-size: 11.5px; font-weight: 650; display: flex; gap: 6px; align-items: center; white-space: nowrap; }
+.node .st .id { font-family: var(--mono); font-weight: 400; color: var(--muted); margin-left: auto; font-size: 11px; }
+.node .tx { font-size: 12.5px; line-height: 1.3; display: -webkit-box; -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2; overflow: hidden; }
+.node.strategy { border-radius: 16px; border-left-width: 1px; background: var(--sunken); padding: 4px 11px; }
+.node.strategy .tx { -webkit-line-clamp: 1; }
+.node.open { border-left-color: var(--muted); }
+.node.proved { border-left-color: var(--ok); } .node.proved .st { color: var(--ok); }
+.node.refuted { border-left-color: var(--bad); } .node.refuted .st { color: var(--bad); }
+.node.dead { opacity: .6; } .node.dead .tx { text-decoration: line-through; text-decoration-color: var(--dead); }
+.node.dead .st { color: var(--dead); }
+.node.review { border-left-color: var(--warn); } .node.review .st { color: var(--warn); }
+.node.working { border-left-color: var(--accent); border-color: var(--accent); }
+.node.working .st { color: var(--accent); }
+.node.working::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  box-shadow: 0 0 0 0 var(--accent); animation: pulse 1.8s ease-out infinite; }
+.node.selected { outline: 2.5px solid var(--accent); outline-offset: 2px; }
+@keyframes pulse { 0% { box-shadow: 0 0 0 0 var(--accent); opacity: .7; } 100% { box-shadow: 0 0 0 9px var(--accent); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .node.working::after { animation: none; } }
+#tools { position: absolute; right: 10px; top: 10px; display: flex; gap: 6px; }
+#legend { position: absolute; left: 10px; bottom: 10px; display: flex; gap: 6px; flex-wrap: wrap; font-size: 12px; }
+#empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); text-align: center; padding: 30px; }
+#banner { position: absolute; left: 50%; top: 10px; transform: translateX(-50%); background: var(--bad-bg);
+  color: var(--bad); padding: 5px 12px; border-radius: 6px; font-weight: 600; }
+
+aside { background: var(--surface); border-left: 1px solid var(--line); overflow-y: auto; padding: 14px; }
+aside h2 { font-size: 15px; }
+aside h3 { font-size: 11.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 16px 0 5px; }
+aside .headline { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.box { background: var(--sunken); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px;
+  white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; max-height: 340px; overflow: auto; }
+details > summary { cursor: pointer; color: var(--muted); margin: 4px 0; }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; font-size: 13px; }
+.kv dt { color: var(--muted); } .kv dd { margin: 0; }
+.actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+ul.plain { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; }
+.row { display: flex; gap: 8px; align-items: baseline; font-size: 13px; }
+.row .grow { flex: 1; min-width: 0; }
+.task { border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; width: 100%; text-align: left; display: block; }
+.task .sum { color: var(--muted); font-size: 12.5px; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.note { border-left: 3px solid var(--line); padding-left: 8px; }
+.note.hint { border-color: var(--accent); } .note.review { border-color: var(--warn); } .note.failed_strategy { border-color: var(--bad); }
+
+footer { grid-column: 1 / -1; background: var(--surface); border-top: 1px solid var(--line); height: 190px;
+  display: flex; flex-direction: column; }
+footer.closed { height: auto; } footer.closed #events { display: none; }
+#logbar { display: flex; align-items: center; gap: 10px; padding: 5px 14px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+#running { display: flex; gap: 6px; flex-wrap: wrap; flex: 1; min-width: 0; }
+#running .chip { font-weight: 500; max-width: 46ch; overflow: hidden; text-overflow: ellipsis; display: inline-block; cursor: pointer; border: 0; }
+#events { overflow-y: auto; flex: 1; padding: 6px 14px; font-family: var(--mono); font-size: 12px; }
+#events div { white-space: pre-wrap; overflow-wrap: anywhere; }
+#events .t { color: var(--muted); }
+#events .proved, #events .goal_proved, #events .run_proved, #events .glue_ok, #events .strategy_proved { color: var(--ok); }
+#events .rejected, #events .refuted, #events .glue_rejected, #events .strategy_dead, #events .goal_dead,
+#events .prove_failed, #events .operator_error, #events .driver_error, #events .run_failed { color: var(--bad); }
+#events .operator, #events .pausing, #events .paused, #events .stopped { color: var(--accent); }
+#events .step { color: var(--muted); }
+
+dialog { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink);
+  padding: 18px; width: min(720px, 94vw); max-height: 90vh; overflow: auto; }
+dialog.wide { width: min(1000px, 96vw); }
+dialog::backdrop { background: rgba(0, 0, 0, .45); }
+dialog h2 { font-size: 16px; margin-bottom: 10px; }
+dialog label { display: block; margin: 10px 0 3px; font-weight: 600; font-size: 13px; }
+dialog label.inline { display: inline-flex; gap: 6px; align-items: center; font-weight: 400; margin-right: 14px; }
+dialog .hint { color: var(--muted); font-size: 12.5px; font-weight: 400; }
+dialog .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+dialog .err { color: var(--bad); margin-top: 8px; min-height: 1.2em; }
+.sub { border: 1px solid var(--line); border-radius: 6px; padding: 8px; margin-bottom: 6px; }
+.turn { border-top: 1px solid var(--line); padding: 8px 0; }
+.turn .who { font-size: 11.5px; font-weight: 650; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+.files { display: flex; gap: 6px; flex-wrap: wrap; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Overmind</h1>
+  <select id="runs" aria-label="Run"></select>
+  <span id="runchip" class="chip"></span>
+  <span id="stats"></span>
+  <span class="spacer"></span>
+  <button id="b-start" class="primary">Start</button>
+  <button id="b-pause" title="Finish tasks in flight, start no new ones">Pause</button>
+  <button id="b-stop" class="danger" title="Stop now and abandon tasks in flight">Stop</button>
+  <button id="b-report">Write-up</button>
+  <button id="b-new">New run</button>
+</header>
+
+<section id="canvas" aria-label="Goal tree">
+  <div id="world"><svg id="edges"></svg><div id="nodes"></div></div>
+  <div id="empty" hidden></div>
+  <div id="banner" hidden>Connection to the server lost. Retrying…</div>
+  <div id="tools"><button id="b-fit" title="Fit the tree to the view">Fit</button><button id="b-in" aria-label="Zoom in">+</button><button id="b-out" aria-label="Zoom out">−</button></div>
+  <div id="legend">
+    <span class="chip">○ open</span><span class="chip working">● working</span><span class="chip review">◇ in review</span>
+    <span class="chip proved">✓ proved</span><span class="chip refuted">✗ refuted</span><span class="chip">— abandoned</span>
+  </div>
+</section>
+
+<aside id="detail" aria-label="Selected node"></aside>
+
+<footer id="log">
+  <div id="logbar">
+    <button id="b-log" class="link" aria-expanded="true">Activity ▾</button>
+    <div id="running"></div>
+    <label class="muted"><input type="checkbox" id="c-steps"> tool calls</label>
+  </div>
+  <div id="events" role="log" aria-live="off"></div>
+</footer>
+
+<dialog id="d-new"><form method="dialog">
+  <h2>New run</h2>
+  <label for="n-statement">Statement</label>
+  <textarea id="n-statement" rows="4" required placeholder="A precise mathematical statement to prove or refute."></textarea>
+  <label for="n-context">Context and definitions <span class="hint">(optional; every worker on this run sees it)</span></label>
+  <textarea id="n-context" rows="3"></textarea>
+  <label for="n-formal">Lean 4 proposition <span class="hint">(optional; a kernel-checked proof then settles the root)</span></label>
+  <textarea id="n-formal" rows="2" placeholder="∀ n : ℕ, 2 ∣ n * (n + 1)"></textarea>
+  <label for="n-difficulty">Difficulty guess, 1–10</label>
+  <input id="n-difficulty" type="number" min="1" max="10" value="6">
+  <div style="margin-top:10px">
+    <label class="inline"><input type="checkbox" id="n-plan"> Skip direct attempts on the root; decompose at once</label>
+    <label class="inline"><input type="checkbox" id="n-start" checked> Start working immediately</label>
+  </div>
+  <div class="err"></div>
+  <div class="buttons"><button value="cancel" formnovalidate>Cancel</button><button class="primary" value="ok">Create run</button></div>
+</form></dialog>
+
+<dialog id="d-start"><form method="dialog">
+  <h2>Start working</h2>
+  <p class="muted">Workers run until the root is settled or this budget is spent. Each task is one model working in its own jail.</p>
+  <label for="s-jobs">Maximum tasks</label><input id="s-jobs" type="number" min="1">
+  <label for="s-minutes">Maximum minutes</label><input id="s-minutes" type="number" min="1">
+  <div class="err"></div>
+  <div class="buttons"><button value="cancel" formnovalidate>Cancel</button><button class="primary" value="ok">Start</button></div>
+</form></dialog>
+
+<dialog id="d-hint"><form method="dialog">
+  <h2>Add a hint</h2>
+  <p class="muted">Shown to every future prover and planner on this goal, and only this goal. Workers are told to verify hints, not to trust them.</p>
+  <textarea id="h-text" rows="6" required placeholder="e.g. Try strong induction on n; the case n even reduces to n/2."></textarea>
+  <div class="err"></div>
+  <div class="buttons"><button value="cancel" formnovalidate>Cancel</button><button class="primary" value="ok">Add hint</button></div>
+</form></dialog>
+
+<dialog id="d-set"><form method="dialog">
+  <h2>Goal settings</h2>
+  <label for="g-difficulty">Difficulty, 1–10 <span class="hint">(higher = scheduled later, decomposed sooner)</span></label>
+  <input id="g-difficulty" type="number" min="1" max="10">
+  <label>Models allowed on this goal <span class="hint">(none ticked in a row = the configured default)</span></label>
+  <div id="g-models"></div>
+  <div class="err"></div>
+  <div class="buttons"><button value="cancel" formnovalidate>Cancel</button><button class="primary" value="ok">Save</button></div>
+</form></dialog>
+
+<dialog id="d-strategy" class="wide"><form method="dialog">
+  <h2>Add a strategy</h2>
+  <p class="muted">Your own decomposition of this goal. Each subgoal goes to an isolated worker who sees only its statement, so state it in full. The glue argument is refereed by the models before any subgoal is worked on.</p>
+  <label for="t-title">Title</label><input id="t-title" required style="width:100%">
+  <label>Subgoals</label>
+  <div id="t-subs"></div>
+  <button type="button" id="t-add">+ Subgoal</button>
+  <label for="t-glue">Glue: proof of the goal assuming the subgoals</label>
+  <textarea id="t-glue" rows="5" required></textarea>
+  <div class="err"></div>
+  <div class="buttons"><button value="cancel" formnovalidate>Cancel</button><button class="primary" value="ok">Add strategy</button></div>
+</form></dialog>
+
+<dialog id="d-view" class="wide">
+  <div id="v-body"></div>
+  <div class="buttons"><button id="v-copy" hidden>Copy</button><button id="v-close">Close</button></div>
+</dialog>
+
+<script>
+"use strict";
+const TOKEN = "__TOKEN__";
+const $ = (id) => document.getElementById(id);
+const S = { rid: null, snap: null, sel: null, seq: 0, view: { x: 30, y: 30, k: 1 }, treeKey: "", detailKey: "", fitted: false, attempts: null };
+
+async function api(path, body) {
+  const r = await fetch("/api" + path, {
+    method: body ? "POST" : "GET",
+    headers: Object.assign({ "X-Overmind-Token": TOKEN }, body ? { "Content-Type": "application/json" } : {}),
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const j = await r.json().catch(() => ({ error: r.statusText }));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+
+/* ---------- tiny DOM helper: el("div.cls", {attrs}, children...) ---------- */
+function el(spec, attrs, ...kids) {
+  const [tag, ...cls] = spec.split(".");
+  const e = document.createElement(tag || "div");
+  if (cls.length) e.className = cls.join(" ");
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === "onclick") e.addEventListener("click", v);
+    else if (k === "text") e.textContent = v;
+    else e.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat()) if (kid != null && kid !== false) e.append(kid);
+  return e;
+}
+const short = (s, n) => { s = String(s || "").replace(/\s+/g, " ").trim(); return s.length > n ? s.slice(0, n - 1) + "…" : s; };
+const clock = (ts) => new Date(ts * 1000).toLocaleTimeString([], { hour12: false });
+const since = (ts) => { const s = Math.max(0, Math.round(Date.now() / 1000 - ts)); return s < 90 ? s + "s" : Math.round(s / 60) + " min"; };
+
+/* ---------- state of a node, as shown ---------- */
+const KIND = { prove: "proving", plan: "planning", verify: "under review", glue: "glue under review" };
+function busyOn(id) { return (S.snap.running || []).filter((a) => a.node === id); }
+function goalState(g) {
+  const busy = busyOn(g.id);
+  if (g.status === "proved") return { cls: "proved", label: "✓ Proved · " + (g.trust === "formal" ? "Lean-checked" : "model-reviewed") };
+  if (g.status === "refuted") return { cls: "refuted", label: "✗ Refuted" };
+  if (g.status === "dead") return { cls: "dead", label: "— Abandoned" };
+  if (busy.length) return { cls: "working", label: "● " + KIND[busy[0].kind] + " · " + [...new Set(busy.map((a) => a.model))].join(", ") };
+  if (g.candidate) return { cls: "review", label: "◇ " + (g.candidate.kind === "proof" ? "Proof" : "Counterexample") + " awaiting review" };
+  return { cls: "open", label: "○ Open" + (g.pn != null && g.pn < 1e9 ? " · work " + g.pn : "") };
+}
+function stratState(s) {
+  const busy = busyOn(s.id);
+  if (s.status === "proved") return { cls: "proved", label: "✓ Complete" };
+  if (s.status === "dead") return { cls: "dead", label: "— Dead" };
+  if (busy.length) return { cls: "working", label: "● glue under review" };
+  if (s.glue_status === "pending") return { cls: "review", label: "◇ glue unchecked" };
+  return { cls: "open", label: "○ In progress" };
+}
+
+/* ---------- layout: left-to-right tree; shared subgoals drawn once ---------- */
+const GW = 270, GH = 72, SW = 200, SH = 46, GX = 54, SLOT = 86;
+function layout(snap) {
+  const G = new Map(snap.goals.map((g) => [g.id, g])), T = new Map(snap.strategies.map((s) => [s.id, s]));
+  const pos = new Map(), edges = [];
+  let cursor = 0;
+  const col = (d) => d * (GW + SW + 2 * GX);
+  function goal(id, depth) {
+    const g = G.get(id), p = { id, type: "goal", x: col(depth), w: GW, h: GH, data: g };
+    pos.set(id, p);
+    const ys = g.strategies.filter((sid) => T.has(sid)).map((sid) => { edges.push({ a: id, b: sid }); return strat(sid, depth).y; });
+    if (ys.length) p.y = (ys[0] + ys[ys.length - 1]) / 2; else { p.y = cursor + SLOT / 2; cursor += SLOT; }
+    return p;
+  }
+  function strat(id, depth) {
+    const s = T.get(id), p = { id, type: "strategy", x: col(depth) + GW + GX, w: SW, h: SH, data: s };
+    pos.set(id, p);
+    const ys = [];
+    for (const cid of s.subgoals) {
+      if (!G.has(cid)) continue;
+      const shared = pos.has(cid);
+      edges.push({ a: id, b: cid, shared });
+      if (!shared) ys.push(goal(cid, depth + 1).y);
+    }
+    if (ys.length) p.y = (ys[0] + ys[ys.length - 1]) / 2; else { p.y = cursor + SLOT / 2; cursor += SLOT; }
+    return p;
+  }
+  if (G.has(snap.root)) goal(snap.root, 0);
+  let w = 0;
+  for (const p of pos.values()) w = Math.max(w, p.x + p.w);
+  return { pos, edges, w, h: Math.max(cursor, SLOT) };
+}
+
+function drawTree() {
+  const snap = S.snap, L = layout(snap);
+  S.layout = L;
+  const nodes = $("nodes"), svg = $("edges");
+  nodes.replaceChildren();
+  svg.replaceChildren();
+  svg.setAttribute("width", L.w); svg.setAttribute("height", L.h);
+  const won = new Set();
+  for (const g of snap.goals) if (g.status === "proved" && g.proof && g.proof.via === "strategy") won.add(g.id + ">" + g.proof.strategy);
+  for (const e of L.edges) {
+    const a = L.pos.get(e.a), b = L.pos.get(e.b);
+    if (!a || !b) continue;
+    const x1 = a.x + a.w, x2 = b.x, mid = (x1 + x2) / 2;
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", `M${x1},${a.y} C${mid},${a.y} ${mid},${b.y} ${x2},${b.y}`);
+    const cls = [];
+    if (e.shared) cls.push("shared");
+    const strat = a.type === "strategy" ? a.data : b.data, goal = a.type === "goal" ? a.data : b.data;
+    if (a.type === "goal" ? won.has(a.id + ">" + b.id) : (strat.status === "proved" && goal.status === "proved")) cls.push("won");
+    if (strat.status === "dead") cls.push("off");
+    path.setAttribute("class", cls.join(" "));
+    svg.append(path);
+  }
+  for (const p of L.pos.values()) {
+    const st = p.type === "goal" ? goalState(p.data) : stratState(p.data);
+    const text = p.type === "goal" ? p.data.statement : p.data.title;
+    const n = el("button.node." + p.type + "." + st.cls + (S.sel === p.id ? ".selected" : ""), {
+      style: `left:${p.x}px;top:${p.y - p.h / 2}px;width:${p.w}px;height:${p.h}px`,
+      "data-id": p.id, title: short(text, 400),
+      "aria-label": (p.type === "goal" ? "Goal: " : "Strategy: ") + short(text, 120) + ". " + st.label,
+      onclick: () => select(p.id),
+    }, el("span.st", {}, st.label, p.type === "goal" ? el("span.id", { text: "d" + p.data.difficulty }) : null),
+       el("span.tx", { text: short(text, 160) }));
+    nodes.append(n);
+  }
+  applyView();
+}
+
+/* ---------- pan and zoom ---------- */
+function applyView() { const v = S.view; $("world").style.transform = `translate(${v.x}px,${v.y}px) scale(${v.k})`; }
+function fit() {
+  const c = $("canvas").getBoundingClientRect(), L = S.layout;
+  if (!L) return;
+  const k = Math.min(1.1, Math.max(0.25, Math.min((c.width - 60) / L.w, (c.height - 90) / L.h)));
+  S.view = { k, x: Math.max(30, (c.width - L.w * k) / 2), y: Math.max(40, (c.height - L.h * k) / 2) };
+  applyView();
+}
+function zoom(f, cx, cy) {
+  const v = S.view, k = Math.min(2.5, Math.max(0.2, v.k * f));
+  v.x = cx - (cx - v.x) * (k / v.k); v.y = cy - (cy - v.y) * (k / v.k); v.k = k;
+  applyView();
+}
+(function panzoom() {
+  const c = $("canvas");
+  let drag = null;
+  c.addEventListener("pointerdown", (e) => {
+    if (e.target.closest(".node, #tools, #legend")) return;
+    drag = { x: e.clientX - S.view.x, y: e.clientY - S.view.y };
+    c.setPointerCapture(e.pointerId); c.classList.add("dragging");
+  });
+  c.addEventListener("pointermove", (e) => { if (drag) { S.view.x = e.clientX - drag.x; S.view.y = e.clientY - drag.y; applyView(); } });
+  const end = () => { drag = null; c.classList.remove("dragging"); };
+  c.addEventListener("pointerup", end); c.addEventListener("pointercancel", end);
+  c.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const r = c.getBoundingClientRect();
+    if (e.ctrlKey || e.metaKey || Math.abs(e.deltaY) > Math.abs(e.deltaX) && !e.shiftKey) zoom(Math.exp(-e.deltaY * 0.0015), e.clientX - r.left, e.clientY - r.top);
+    else { S.view.x -= e.deltaX; S.view.y -= e.deltaY; applyView(); }
+  }, { passive: false });
+  const mid = () => { const r = c.getBoundingClientRect(); return [r.width / 2, r.height / 2]; };
+  $("b-fit").onclick = fit;
+  $("b-in").onclick = () => zoom(1.25, ...mid());
+  $("b-out").onclick = () => zoom(0.8, ...mid());
+})();
+
+/* ---------- detail panel ---------- */
+function select(id) {
+  S.sel = id; S.detailKey = ""; S.attempts = null;
+  document.querySelectorAll(".node.selected").forEach((n) => n.classList.remove("selected"));
+  const n = document.querySelector(`.node[data-id="${id}"]`);
+  if (n) n.classList.add("selected");
+  drawDetail();
+  loadAttempts();
+}
+async function loadAttempts() {
+  const id = S.sel, rid = S.rid;
+  if (!id) return;
+  try {
+    const list = await api(`/runs/${rid}/attempts?node=${encodeURIComponent(id)}`);
+    if (S.sel === id && S.rid === rid) { S.attempts = list; S.detailKey = ""; drawDetail(); }
+  } catch (e) { /* shown by the poll banner */ }
+}
+const link = (id, label) => el("button.link", { text: label, onclick: () => select(id) });
+const section = (title, ...kids) => [el("h3", { text: title }), ...kids];
+const fold = (title, text, open) => el("details", { open }, el("summary", { text: title }), el("div.box", { text }));
+
+function drawDetail() {
+  const d = $("detail"), snap = S.snap;
+  if (!snap) return d.replaceChildren();
+  const g = snap.goals.find((x) => x.id === S.sel), s = snap.strategies.find((x) => x.id === S.sel);
+  const node = g || s;
+  const key = JSON.stringify([node, busyOn(S.sel).map((a) => a.id), S.attempts, snap.run.driving]);
+  if (key === S.detailKey) { drawRunningLines(); return; }
+  S.detailKey = key;
+  const top = d.scrollTop;
+  if (!node) {
+    d.replaceChildren(el("p.muted", { text: "Select a goal or strategy in the tree to see its statement, proofs, reviews and tasks, and to steer it." }));
+    return;
+  }
+  const out = [];
+  if (g) {
+    const st = goalState(g);
+    out.push(el("div.headline", {}, el("h2", { text: g.id === snap.root ? "Root goal" : "Goal" }), el("span.chip." + st.cls, { text: st.label })),
+      el("p.text", { text: g.statement }));
+    if (g.assumptions.length) out.push(...section("May assume", el("ul.plain", {}, g.assumptions.map((a) => el("li.text.note", { text: a })))));
+    if (g.formal) out.push(...section("Lean statement", el("div.box.mono", { text: g.formal })));
+    if (g.context) out.push(fold("Context and definitions", g.context, false));
+    out.push(el("div", { id: "live" }));
+    if (g.status === "proved" && g.proof.via === "strategy") {
+      const ws = snap.strategies.find((x) => x.id === g.proof.strategy);
+      out.push(...section("Proof", el("div", {}, "Follows from strategy ", link(ws.id, "“" + short(ws.title, 60) + "”"), " once its subgoals were proved.")));
+    } else if (g.status === "proved") {
+      out.push(...section("Proof", el("div.muted", { text: `by ${g.proof.author}; checked by ${g.proof.referees.join(", ")}` })),
+        g.proof.text ? fold("Proof text", g.proof.text, true) : null, g.proof.lean ? fold("Lean source", g.proof.lean, !g.proof.text) : null);
+    }
+    if (g.refutation) out.push(...section("Counterexample", el("div.muted", { text: `by ${g.refutation.author}; confirmed by ${g.refutation.referees.join(", ")}` }), fold("Text", g.refutation.text, true)));
+    if (g.candidate) out.push(...section(g.candidate.kind === "proof" ? "Proof awaiting review" : "Counterexample awaiting review",
+      el("div.muted", { text: "by " + g.candidate.author + ((g.candidate.referees || []).length ? "; accepted so far by " + g.candidate.referees.join(", ") : "") }), fold("Text", g.candidate.text, false)));
+    if (g.status === "open" && g.last_proof && !g.candidate) out.push(fold("Last rejected proof", g.last_proof, false));
+    if (g.strategies.length) out.push(...section("Strategies", el("ul.plain", {}, g.strategies.map((sid) => {
+      const x = snap.strategies.find((y) => y.id === sid), xs = stratState(x);
+      return el("li.row", {}, el("span.chip." + xs.cls, { text: xs.label }), el("span.grow", {}, link(sid, short(x.title, 70))), el("span.muted", { text: x.author }));
+    }))));
+    if (g.notes.length) out.push(...section("Notes carried to future workers", el("ul.plain", {}, g.notes.map((n) =>
+      el("li.note." + n.kind, {}, el("div.muted", { text: n.kind.replace("_", " ") + (n.model ? " · " + n.model : "") }),
+        n.text.length > 320 ? fold(short(n.text, 110), n.text, false) : el("div.text", { text: n.text }))))));
+    const L = snap.limits, roles = Object.entries(g.models || {}).filter(([, v]) => v.length);
+    out.push(...section("Budget and settings", el("dl.kv", {},
+      el("dt", { text: "Proof attempts" }), el("dd", { text: `${g.direct_attempts} of ${L.max_direct_attempts} used` }),
+      el("dt", { text: "Planning rounds" }), el("dd", { text: `${g.expansions} of ${L.max_expansions} used` + (g.depth >= L.max_depth ? " (at maximum depth: cannot be split)" : "") }),
+      el("dt", { text: "Difficulty" }), el("dd", { text: g.difficulty + " of 10" }),
+      el("dt", { text: "Models" }), el("dd", { text: roles.length ? roles.map(([r, v]) => r + ": " + v.join(", ")).join("; ") : "configured default" }),
+      el("dt", { text: "Id" }), el("dd.mono", { text: g.id }))));
+    const open = g.status === "open";
+    out.push(el("div.actions", {},
+      el("button", { text: "Add hint", disabled: !open, onclick: () => askHint(g) }),
+      el("button", { text: "Add strategy", disabled: !open, onclick: () => askStrategy(g) }),
+      el("button", { text: "Settings", onclick: () => askSettings(g) }),
+      open ? el("button", { text: "More budget", title: "Reset this goal's attempt and planning counters", onclick: () => command({ op: "reopen", goal: g.id }) }) : null,
+      open ? el("button.danger", { text: "Abandon", onclick: () => confirm("Abandon this goal? Strategies that depend on it will die.") && command({ op: "abandon", goal: g.id }) }) : null,
+      g.status === "dead" ? el("button.primary", { text: "Reopen", onclick: () => command({ op: "reopen", goal: g.id }) }) : null));
+  } else {
+    const st = stratState(s), parent = snap.goals.find((x) => x.id === s.goal);
+    out.push(el("div.headline", {}, el("h2", { text: "Strategy" }), el("span.chip." + st.cls, { text: st.label })),
+      el("p.text", { text: s.title }),
+      el("div.muted", {}, "proposed by " + s.author + " for ", link(parent.id, "“" + short(parent.statement, 60) + "”")));
+    if (s.why_dead) out.push(...section("Why it died", el("div.box", { text: s.why_dead })));
+    out.push(el("div", { id: "live" }));
+    if (s.outline) out.push(...section("Outline", el("p.text", { text: s.outline })));
+    out.push(...section("Subgoals, all required", el("ul.plain", {}, s.subgoals.map((cid) => {
+      const c = snap.goals.find((x) => x.id === cid), cs = goalState(c);
+      return el("li.row", {}, el("span.chip." + cs.cls, { text: cs.label.split(" · ")[0] }), el("span.grow", {}, link(cid, short(c.statement, 90))));
+    }))));
+    out.push(...section("Glue: subgoals ⇒ goal", el("div.muted", { text: { pending: "not yet refereed", ok: "accepted by " + (s.referees || []).join(", "), rejected: "rejected" }[s.glue_status] }), el("div.box", { text: s.glue })));
+  }
+  out.push(...section("Tasks"));
+  if (!S.attempts) out.push(el("p.muted", { text: "Loading…" }));
+  else if (!S.attempts.length) out.push(el("p.muted", { text: "No task has run here yet." }));
+  else out.push(el("ul.plain", {}, S.attempts.map((a) => el("li", {}, el("button.task", { onclick: () => viewAttempt(a.id) },
+    el("span.row", {}, el("span.chip." + (a.status === "done" ? "proved" : a.status === "running" ? "running" : a.status === "failed" ? "rejected" : ""), { text: a.status }),
+      el("b", { text: a.kind }), el("span", { text: a.model }), el("span.muted.grow", { text: (a.steps != null ? a.steps + " steps · " : "") + (a.seconds != null ? Math.round(a.seconds) + "s" : "") }),
+      el("span.muted", { text: clock(a.started) })),
+    el("span.sum", { text: a.summary || (a.status === "running" ? "in progress" : "") }))))));
+  d.replaceChildren(...out.filter(Boolean));
+  d.scrollTop = top;
+  drawRunningLines();
+}
+function drawRunningLines() {
+  const box = $("live");
+  if (!box) return;
+  const busy = busyOn(S.sel);
+  box.replaceChildren(...(busy.length ? section("Working now", el("ul.plain", {}, busy.map((a) =>
+    el("li.note.hint", {}, el("div", {}, el("b", { text: a.model }), " " + KIND[a.kind] + " · " + since(a.started)),
+      el("div.muted.mono", { text: a.last_step || "thinking…" }))))) : []));
+}
+
+/* ---------- header, log ---------- */
+function drawHeader() {
+  const r = S.snap.run, live = r.driving;
+  const state = live ? "working" : r.status;
+  $("runchip").className = "chip " + ({ proved: "proved", refuted: "refuted", failed: "rejected", working: "working" }[state] || "");
+  $("runchip").textContent = { new: "not started", running: "interrupted", paused: "paused", failed: "failed: options exhausted", working: "working" }[state] || state;
+  const tok = (n) => n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? Math.round(n / 1e3) + "k" : n;
+  $("stats").textContent = `${r.jobs} tasks · ${tok(r.tokens.input)} in / ${tok(r.tokens.output)} out tokens`;
+  const settled = r.status === "proved" || r.status === "refuted";
+  $("b-start").disabled = live || settled;
+  $("b-start").textContent = r.status === "new" ? "Start" : "Resume";
+  $("b-pause").disabled = !live; $("b-stop").disabled = !live;
+}
+function drawLog(events) {
+  const box = $("events"), steps = $("c-steps").checked;
+  const stick = box.scrollHeight - box.scrollTop - box.clientHeight < 30;
+  for (const e of events) {
+    S.seq = Math.max(S.seq, e.seq);
+    box.append(el("div." + e.kind, { hidden: e.kind === "step" && !steps, "data-kind": e.kind }, el("span.t", { text: clock(e.ts) + "  " }), e.msg));
+  }
+  while (box.childElementCount > 1500) box.firstChild.remove();
+  if (stick) box.scrollTop = box.scrollHeight;
+  $("running").replaceChildren(...(S.snap.running || []).map((a) =>
+    el("button.chip.working", { title: a.last_step, onclick: () => select(a.node), text: `${a.model} ${KIND[a.kind]} · ${since(a.started)}` })));
+}
+$("c-steps").onchange = () => { const on = $("c-steps").checked; document.querySelectorAll('#events [data-kind="step"]').forEach((n) => (n.hidden = !on)); };
+$("b-log").onclick = () => { const closed = $("log").classList.toggle("closed"); $("b-log").textContent = closed ? "Activity ▸" : "Activity ▾"; $("b-log").setAttribute("aria-expanded", !closed); };
+
+/* ---------- polling ---------- */
+async function loadRuns(pick) {
+  const runs = await api("/runs"), sel = $("runs");
+  sel.replaceChildren(...runs.map((r) => el("option", { value: r.id, text: `${short(r.statement, 70)}  ·  ${r.driving ? "working" : r.status}` })));
+  const want = pick || S.rid || location.hash.slice(1) || (runs[0] && runs[0].id);
+  if (want && runs.some((r) => r.id === want)) { sel.value = want; if (want !== S.rid) openRun(want); }
+  const none = !runs.length;
+  $("empty").hidden = !none;
+  if (none) $("empty").replaceChildren(el("div", {}, el("p", { text: "No runs yet." }), el("button.primary", { text: "New run", onclick: () => $("b-new").click() })));
+  for (const id of ["b-start", "b-pause", "b-stop", "b-report"]) if (none) $(id).disabled = true;
+}
+function openRun(rid) {
+  S.rid = rid; S.snap = null; S.sel = null; S.seq = 0; S.treeKey = ""; S.detailKey = ""; S.fitted = false; S.attempts = null;
+  location.hash = rid;
+  $("events").replaceChildren(); $("nodes").replaceChildren(); $("edges").replaceChildren(); $("detail").replaceChildren();
+  poll();
+}
+let polling = false, lastRuns = 0;
+async function poll() {
+  if (polling || !S.rid || document.hidden) return;
+  polling = true;
+  const rid = S.rid;
+  try {
+    const snap = await api(`/runs/${rid}?after=${S.seq}`);
+    if (rid !== S.rid) return;
+    const was = S.snap;
+    S.snap = snap;
+    $("banner").hidden = true;
+    const key = JSON.stringify([snap.goals.map((g) => [g.id, g.status, g.pn, g.trust, g.difficulty, !!g.candidate, g.strategies, g.statement]),
+      snap.strategies.map((s) => [s.id, s.status, s.glue_status, s.subgoals]), snap.running.map((a) => [a.node, a.kind, a.model])]);
+    if (key !== S.treeKey) { S.treeKey = key; drawTree(); if (S.attempts && S.sel) loadAttempts(); }
+    if (!S.fitted) { S.fitted = true; fit(); if (!S.sel) select(snap.root); }
+    drawHeader(); drawDetail(); drawLog(snap.events);
+    if (was && was.run.driving !== snap.run.driving || Date.now() - lastRuns > 15000) { lastRuns = Date.now(); loadRuns(); }
+  } catch (e) {
+    $("banner").hidden = false;
+    $("banner").textContent = /token|Host/.test(e.message) ? "Session expired: reload the page." : "Connection to the server lost. Retrying…";
+  } finally { polling = false; }
+}
+setInterval(poll, 2000);
+document.addEventListener("visibilitychange", poll);
+$("runs").onchange = () => openRun($("runs").value);
+
+/* ---------- dialogs and commands ---------- */
+function ask(id, onOk) {
+  const d = $(id), err = d.querySelector(".err");
+  if (err) err.textContent = "";
+  d.returnValue = "";
+  d.onclose = null;
+  d.querySelector("form").onsubmit = async (ev) => {
+    if (ev.submitter && ev.submitter.value !== "ok") return;
+    ev.preventDefault();
+    ev.submitter.disabled = true;
+    try { await onOk(); d.close(); } catch (e) { err.textContent = e.message; } finally { ev.submitter.disabled = false; }
+  };
+  d.showModal();
+}
+async function command(body) {
+  try { await api(`/runs/${S.rid}/command`, body); await poll(); }
+  catch (e) { alert(e.message); }
+}
+$("b-new").onclick = () => ask("d-new", async () => {
+  const r = await api("/runs", { statement: $("n-statement").value, context: $("n-context").value, formal: $("n-formal").value,
+    difficulty: +$("n-difficulty").value, plan_first: $("n-plan").checked });
+  if ($("n-start").checked) await api(`/runs/${r.run}/start`, {});
+  $("n-statement").value = $("n-context").value = $("n-formal").value = "";
+  await loadRuns(r.run);
+});
+$("b-start").onclick = () => {
+  $("s-jobs").value = S.snap.limits.max_jobs; $("s-minutes").value = S.snap.limits.max_minutes;
+  ask("d-start", async () => { await api(`/runs/${S.rid}/start`, { max_jobs: +$("s-jobs").value, max_minutes: +$("s-minutes").value }); await poll(); });
+};
+$("b-pause").onclick = () => command({ op: "pause" });
+$("b-stop").onclick = () => confirm("Stop now? Tasks in flight are abandoned; the run can be resumed.") && command({ op: "stop" });
+function askHint(g) {
+  $("h-text").value = "";
+  ask("d-hint", () => api(`/runs/${S.rid}/command`, { op: "hint", goal: g.id, text: $("h-text").value }).then(poll));
+}
+function askSettings(g) {
+  $("g-difficulty").value = g.difficulty;
+  const roles = ["prover", "planner", "verifier"];
+  $("g-models").replaceChildren(...roles.map((r) => el("div", {}, el("span", { style: "display:inline-block;width:6em", text: r }),
+    S.snap.models.map((m) => el("label.inline", {}, el("input", { type: "checkbox", "data-role": r, value: m, checked: ((g.models || {})[r] || []).includes(m) }), m)))));
+  ask("d-set", () => {
+    const models = {};
+    for (const r of roles) models[r] = [...document.querySelectorAll(`#g-models input[data-role="${r}"]:checked`)].map((i) => i.value);
+    return api(`/runs/${S.rid}/command`, { op: "set", goal: g.id, difficulty: +$("g-difficulty").value, models }).then(poll);
+  });
+}
+function subRow() {
+  return el("div.sub", {}, el("textarea", { rows: 2, placeholder: "Full, self-contained statement of the lemma", "aria-label": "Subgoal statement" }),
+    el("label.inline", {}, "difficulty", el("input", { type: "number", min: 1, max: 10, value: 4, style: "width:5em" })),
+    el("button", { type: "button", text: "Remove", onclick: (e) => e.target.closest(".sub").remove() }));
+}
+$("t-add").onclick = () => $("t-subs").append(subRow());
+function askStrategy(g) {
+  $("t-title").value = $("t-glue").value = "";
+  $("t-subs").replaceChildren(subRow());
+  ask("d-strategy", () => {
+    const subgoals = [...document.querySelectorAll("#t-subs .sub")].map((n) => ({ statement: n.querySelector("textarea").value, difficulty: +n.querySelector("input").value }));
+    return api(`/runs/${S.rid}/command`, { op: "add_strategy", goal: g.id, title: $("t-title").value, glue: $("t-glue").value, subgoals }).then(poll);
+  });
+}
+
+/* ---------- viewers ---------- */
+function show(kids, copyText) {
+  $("v-body").replaceChildren(...kids);
+  $("v-copy").hidden = !copyText;
+  $("v-copy").onclick = () => navigator.clipboard.writeText(copyText).then(() => { $("v-copy").textContent = "Copied"; setTimeout(() => ($("v-copy").textContent = "Copy"), 1200); });
+  if (!$("d-view").open) $("d-view").showModal();
+}
+$("v-close").onclick = () => $("d-view").close();
+$("b-report").onclick = async () => {
+  try { const r = await api(`/runs/${S.rid}/report`); show([el("h2", { text: "Write-up (Markdown)" }), el("div.box", { style: "max-height:65vh", text: r.markdown })], r.markdown); }
+  catch (e) { alert(e.message); }
+};
+async function viewAttempt(aid) {
+  let a;
+  try { a = await api("/attempts/" + aid); } catch (e) { return alert(e.message); }
+  const fileBox = el("div");
+  const files = (which, list) => list.length ? el("div.files", {}, list.map((p) => el("button", { class: "mono", text: p, onclick: async () => {
+    try { const f = await api(`/attempts/${aid}/file?which=${which}&path=${encodeURIComponent(p)}`); fileBox.replaceChildren(el("h3", { text: p }), el("div.box", { text: f.text })); }
+    catch (e) { fileBox.replaceChildren(el("p.err", { text: e.message })); }
+  } }))) : el("span.muted", { text: "none" });
+  const turns = a.transcript.map((t) => {
+    if (t.kind === "user") return el("div.turn", {}, el("div.who", { text: "task" }), el("div.text", { text: t.text }));
+    if (t.kind === "assistant") return el("div.turn", {}, el("div.who", { text: a.model }), t.text ? el("div.text", { text: t.text }) : null,
+      t.calls.map((c) => { const arg = c.arguments.command || c.arguments.content || JSON.stringify(c.arguments, null, 1);
+        return fold("→ " + c.name + " " + short(c.arguments.path || c.arguments.command || "", 90), arg, c.name === "shell" && arg.length < 600); }));
+    if (t.kind === "tool") return el("div.turn", {}, fold("← " + t.name + " result (" + t.output.length + " chars)", t.output, t.output.length < 500));
+    if (t.kind === "error") return el("div.turn", {}, el("div.who", { text: "error" }), el("div.text", { text: t.text }));
+    return null;
+  });
+  show([el("h2", { text: `${a.kind} by ${a.model} — ${a.status}` }),
+    el("div.muted", { text: `${a.id} · ${clock(a.started)}` + (a.steps != null ? ` · ${a.steps} steps · ${Math.round(a.seconds)}s · ${a.usage.input} in / ${a.usage.output} out tokens` : "") }),
+    a.error ? el("div.box", { text: a.error }) : null,
+    a.result ? fold("Result", JSON.stringify(a.result, null, 2), true) : null,
+    a.lean_log ? fold("Lean kernel check: " + (a.lean_ok ? "passed" : "FAILED"), a.lean_log, !a.lean_ok) : null,
+    el("h3", { text: "Files it was given" }), files("given", a.given), el("h3", { text: "Files it left" }), files("left", a.left), fileBox,
+    el("h3", { text: "Transcript" }), a.transcript.length ? el("div", {}, turns) : el("p.muted", { text: a.status === "running" ? "Available when the task finishes; tick “tool calls” in the activity log to follow it live." : "No transcript." })]);
+}
+
+loadRuns().catch((e) => { $("banner").hidden = false; $("banner").textContent = e.message; });
+</script>
+</body>
+</html>

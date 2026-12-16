@@ -1,0 +1,115 @@
+# Overmind
+
+A framework for attacking mathematical theorems with a tree of goals and subgoals,
+worked on by different language models in isolated jails. Proofs are accepted only
+after an independent check: the Lean kernel where a formal statement exists,
+otherwise unanimous review by other models.
+
+Design: [docs/DESIGN.md](docs/DESIGN.md).
+
+## Requirements
+
+- Linux with [bubblewrap](https://github.com/containers/bubblewrap) (`bwrap`)
+- Python ≥ 3.11 (standard library only)
+- Optional: a Lean 4 toolchain (elan) and a project with Mathlib already built
+
+## Setup
+
+```sh
+python3 -m overmind init --mathlib ~/neo --python-libs sympy,mpmath,numpy,networkx
+python3 -m overmind doctor
+```
+
+`init` writes `~/.overmind/config.toml`. It detects:
+
+- **z.ai GLM** from `GLM_API_KEY` / `GLM_BASE_URL` in `~/.hermes/.env`. The config
+  stores the file path and variable names; the key is read at call time.
+- **Codex** from the Codex CLI's ChatGPT login in `~/.codex/auth.json` (read-only).
+- **Lean** from `~/.elan/toolchains`, and Mathlib from the project given with
+  `--mathlib` (its `.lake/packages` is mounted read-only into jails).
+- `--python-libs` installs packages into `~/.overmind/toolchains/pylibs`, shared
+  read-only with every jail.
+
+`doctor` checks the jail's isolation, each toolchain inside a jail, and each model.
+
+## Use
+
+```sh
+# informal statement: proofs are refereed by other models
+python3 -m overmind run "Every tournament has a Hamiltonian path." \
+    --context "A tournament is a directed graph with exactly one edge between each pair of vertices."
+
+# with a Lean statement: a kernel-checked proof settles it
+python3 -m overmind run "For every natural number n, n(n+1) is even." \
+    --formal "∀ n : ℕ, 2 ∣ n * (n + 1)"
+
+python3 -m overmind runs                 # list runs
+python3 -m overmind status RUN --attempts
+python3 -m overmind resume RUN           # continue after a pause or Ctrl-C
+python3 -m overmind report RUN -o proof.md
+python3 -m overmind show ATTEMPT         # a task's files and transcript
+python3 -m overmind jail -- ls -la /     # see what a worker can see
+```
+
+## Web UI
+
+```sh
+python3 -m overmind serve          # http://localhost:8377
+```
+
+- **Tree**: the goal tree, live. Goals are cards, strategies are pills; colour and
+  label show open / working / in review / proved / refuted / abandoned, and the
+  winning path of a proved goal is drawn in green. Drag to pan, scroll to zoom.
+- **Detail panel**: the selected goal's statement, assumptions, proof or
+  counterexample, referee notes, budget, and every task run on it. Click a task for
+  its transcript and the files it was given and left behind.
+- **Activity**: the run's event log and what each worker is doing now (tick
+  "tool calls" to follow every command).
+- **Steering**: start, pause, stop and create runs; on a goal, add a hint, add your
+  own strategy (its glue is refereed like any other), change difficulty or the models
+  allowed on it, abandon it, or reopen it with a fresh budget.
+
+Runs started from the UI are driven by the server process and stop with it; runs
+started from the CLI appear in the UI and can be steered from it too. The server
+listens on localhost only and every API call needs a per-process token, since the
+page can start model work. Mathematics is shown as plain text (no LaTeX rendering).
+
+Useful `run` options: `--plan-first` (decompose the root immediately),
+`--models prover=codex` (restrict a role for this run), `--max-jobs`,
+`--max-minutes`, `--difficulty`.
+
+Exit status: 0 if the statement was proved or refuted, 2 if the run paused or failed.
+
+## Configuration
+
+`~/.overmind/config.toml`, then `./overmind.toml`, then `--config FILE`; later files
+override earlier ones. See [overmind.example.toml](overmind.example.toml) for every
+setting. The ones that shape a run:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `roles.prover` / `planner` / `verifier` | all models | who may play each role, in preference order |
+| `search.workers` | 4 | concurrent jailed tasks |
+| `search.max_depth` | 3 | decomposition depth below the root |
+| `search.max_direct_attempts` | 3 | prove/repair attempts per goal |
+| `search.max_expansions` | 2 | planning rounds per goal |
+| `search.planners` | 2 | independent planners per round |
+| `search.verifiers` | 2 | referees per proof; all must accept |
+| `search.require_formal` | false | goals with a Lean statement need a Lean proof |
+| `search.max_jobs` / `max_minutes` | 80 / 180 | budget per `run` or `resume` |
+| `sandbox.network` | false | give jails network access |
+
+## What "proved" means
+
+- `PROVED/formal`: checked by the Lean kernel against the statement you supplied.
+- `PROVED/reviewed`: accepted by every referee model. Treat this as a candidate
+  proof that survived adversarial review, not as a verified theorem.
+
+## Tests
+
+```sh
+python3 -m unittest discover -s tests -t .
+```
+
+The suite uses real jails and scripted models; it needs `bwrap`, and a Lean
+toolchain for the checker tests. It makes no network calls.

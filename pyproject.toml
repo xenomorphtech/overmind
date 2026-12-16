@@ -1,0 +1,19 @@
+[project]
+name = "overmind"
+version = "0.1.0"
+description = "Goal-tree theorem proving with isolated, multi-model workers"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+overmind = "overmind.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["overmind*"]
+
+[tool.setuptools.package-data]
+overmind = ["ui.html"]

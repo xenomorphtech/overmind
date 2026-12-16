@@ -1,0 +1,54 @@
+# Example Overmind configuration. `overmind init` generates a real one in
+# ~/.overmind/config.toml; values here are the built-in defaults unless marked.
+
+# ---- models -----------------------------------------------------------------
+[models.glm]                      # any OpenAI-compatible chat endpoint
+backend = "openai_chat"
+model = "glm-5.4"
+env_file = "~/.hermes/.env"       # where the two variables below are looked up
+api_key_env = "GLM_API_KEY"       # (the process environment is checked first)
+base_url_env = "GLM_BASE_URL"
+# idle_timeout = 240              # max seconds of silence mid-stream
+
+[models.codex]                    # Codex via a ChatGPT subscription
+backend = "codex"
+model = "gpt-6.2-astra"
+reasoning_effort = "high"
+# auth_file = "~/.codex/auth.json"
+
+# ---- roles ------------------------------------------------------------------
+# Who may play each role, in preference order. The scheduler rotates through the
+# list per goal and per attempt; referees avoid the author's model when they can.
+[roles]
+prover = ["glm", "codex"]
+planner = ["codex", "glm"]
+verifier = ["codex", "glm"]
+
+# ---- toolchains: host software mounted read-only into every jail -------------
+[toolchains.lean]
+binds = [["~/.elan/toolchains/leanprover--lean4---v4.37.0", "/opt/lean"]]
+path = ["/opt/lean/bin"]
+doc = "Lean 4 (`lean File.lean`)"   # one line shown to workers
+
+# ---- search -----------------------------------------------------------------
+[search]
+workers = 4
+max_depth = 3
+max_direct_attempts = 3
+max_expansions = 2
+planners = 2
+max_strategies = 4
+verifiers = 2
+max_jobs = 80
+max_minutes = 180
+require_formal = false
+
+[agent]
+max_steps = 40
+shell_timeout = 120
+max_shell_timeout = 900
+task_timeout = 2400
+lean_timeout = 600
+
+[sandbox]
+network = false

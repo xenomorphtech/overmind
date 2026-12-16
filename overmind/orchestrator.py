@@ -1,0 +1,580 @@
+"""The orchestrator: owns the goal tree, schedules jailed tasks, folds results.
+
+Single-writer design: worker threads only run a model against a jail and write
+immutable objects (snapshots, transcripts) to the object store.  All tree and
+database mutation happens on the main thread when a batch of jobs completes, so
+a run can be interrupted at any moment and resumed from the database.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import os
+import queue
+import shutil
+import threading
+import time
+import traceback
+from dataclasses import dataclass, field
+
+from . import lean, roles
+from .agent import run_agent
+from .config import Config
+from .models import Brain, build
+from .sandbox import Jail, Toolchain
+from .store import VFS, DocDB, ObjectStore
+from .store.docdb import new_id
+from .tree import DEAD, OPEN, PROVED, REFUTED, Action, Tree
+
+
+@dataclass
+class Job:
+    id: str
+    kind: str  # prove | verify | plan | glue
+    run: str
+    batch: str
+    goal: str
+    model: str
+    system: str
+    task: str
+    workspace: str  # VFS tree hash
+    schema: dict
+    submit_check: object = None
+    formal: str | None = None
+
+
+@dataclass
+class JobResult:
+    job: Job
+    result: dict | None = None
+    error: str | None = None
+    out_tree: str | None = None
+    transcript: str | None = None
+    usage: dict = field(default_factory=dict)
+    steps: int = 0
+    seconds: float = 0.0
+    lean_ok: bool | None = None
+    lean_log: str | None = None
+
+
+class Overmind:
+    def __init__(self, cfg: Config, brains: dict[str, Brain] | None = None, echo=print, verbose: bool = False):
+        self.cfg = cfg
+        self.verbose = verbose  # echo every tool call, not just task boundaries
+        cfg.home.mkdir(parents=True, exist_ok=True)
+        self.db = DocDB(cfg.home / "db.sqlite")
+        self.cas = ObjectStore(cfg.home / "objects")
+        self.vfs = VFS(self.cas)
+        self.runs, self.attempts = self.db.coll("runs"), self.db.coll("attempts")
+        self.commands = self.db.coll("commands")
+        for coll, path in (("goals", "run"), ("strategies", "run"), ("attempts", "run"), ("attempts", "goal")):
+            self.db.coll(coll).ensure_index(path)
+        self.toolchains = [Toolchain.from_config(n, d) for n, d in cfg["toolchains"].items()]
+        self.brains = brains if brains is not None else {n: build(n, d) for n, d in cfg["models"].items()}
+        self.jail_root = cfg.home / "jails" / f"session-{os.getpid()}-{new_id()}"
+        self.sweep_stale_jails()
+        self.echo = echo
+        self.software = roles.software_blurb(cfg["toolchains"])
+
+    def sweep_stale_jails(self) -> None:
+        """Remove jail directories left behind by processes that no longer exist."""
+        for d in (self.cfg.home / "jails").glob("session-*"):
+            pid = d.name.split("-")[1]
+            if not (pid.isdigit() and os.path.exists(f"/proc/{pid}")):
+                Jail(d).destroy()
+
+    # ------------------------------------------------------------ runs
+    def new_run(self, statement: str, context: str = "", formal: str | None = None,
+                models: dict | None = None, difficulty: int = 6, plan_first: bool = False) -> str:
+        rid = new_id("r")
+        self.runs.insert({"id": rid, "statement": statement, "status": "new", "created": time.time(),
+                          "jobs": 0, "tokens": {"input": 0, "output": 0}})
+        tree = Tree(self.db, rid, self.cfg.search)
+        root, _ = tree.add_goal(statement, context, formal, [], 0, difficulty, models)
+        if plan_first:  # skip direct attempts on the root and decompose straight away
+            root["direct_attempts"] = self.cfg.search["max_direct_attempts"]
+            tree.save(root)
+        self.db.log(rid, "run_created", statement=statement)
+        return rid
+
+    def tree(self, rid: str) -> Tree:
+        if not self.runs.get(rid):
+            raise KeyError(f"no such run: {rid}")
+        return Tree(self.db, rid, self.cfg.search)
+
+    def emit(self, rid: str, kind: str, msg: str, **data) -> None:
+        self.db.log(rid, kind, msg=msg, **data)
+        self.echo(f"[{time.strftime('%H:%M:%S')}] {msg}")
+
+    # ------------------------------------------------------------ model choice
+    def pick(self, role: str, goal: dict, n: int = 1, avoid: tuple[str, ...] = ()) -> list[str]:
+        """Choose n models for a role.  The roster rotates with the goal and its
+        history, so different goals -- and successive attempts on one goal -- go to
+        different models; models in `avoid` (e.g. the author) are used last."""
+        roster = goal["models"].get(role) or self.cfg["roles"][role]
+        roster = [m for m in roster if m in self.brains]
+        if not roster:
+            raise RuntimeError(f"no model configured for role '{role}'")
+        k = (goal["seq"] + goal["direct_attempts"] + goal["expansions"]) % len(roster)
+        rot = roster[k:] + roster[:k]
+        order = [m for m in rot if m not in avoid] + [m for m in rot if m in avoid]
+        return [order[i % len(order)] for i in range(n)]
+
+    def referees(self, goal: dict, item: dict, author: str) -> list[str]:
+        """Models for the verdicts `item` (a candidate or a strategy) still lacks."""
+        have = item.get("referees", [])
+        need = max(1, self.cfg.search["verifiers"] - len(have))
+        return self.pick("verifier", goal, need, (author, *have))
+
+    def review(self, item: dict, results: list[JobResult]) -> tuple[str, list[dict], list[str]]:
+        """Fold a batch of referee results into `item`'s accumulated verdicts.
+
+        Returns (decision, verdicts, referees) with decision one of
+          accept  the full panel accepted
+          reject  some referee rejected (one rejection is enough)
+          retry   referees failed to report; ask replacements for the missing verdicts
+          void    no usable verdict after retrying
+        A panel left short after one retry is decided on the verdicts it has."""
+        item.setdefault("verdicts", []).extend(r.result for r in results if r.result)
+        item.setdefault("referees", []).extend(r.job.model for r in results if r.result)
+        verdicts, who = item["verdicts"], item["referees"]
+        if any(v["verdict"] == "reject" for v in verdicts):
+            return "reject", verdicts, who
+        if len(verdicts) < self.cfg.search["verifiers"]:
+            item["review_failures"] = item.get("review_failures", 0) + 1
+            if item["review_failures"] < 2:
+                return "retry", verdicts, who
+            if not verdicts:
+                return "void", verdicts, who
+        return "accept", verdicts, who
+
+    # ------------------------------------------------------------ job creation
+    def make_jobs(self, tree: Tree, a: Action) -> list[Job]:
+        g = tree.goals[a.goal]
+        batch = new_id("b")
+        s = self.cfg.search
+
+        def job(kind, model, system, workspace, schema, check=None, formal=None):
+            return Job(new_id("a"), kind, tree.run, batch, g["id"], model, system,
+                       "Your task is in /work/GOAL.md. Begin.", workspace, schema, check, formal)
+
+        if a.kind == "prove":
+            system = roles.PROVER.format(software=self.software, formal=roles.PROVER_FORMAL if g["formal"] else "")
+            model = self.pick("prover", g)[0]
+            return [job("prove", model, system, roles.prove_workspace(self.vfs, g), roles.PROVE_SCHEMA,
+                        roles.prove_check(bool(g["formal"])), g["formal"])]
+        if a.kind == "plan":
+            ws = roles.plan_workspace(self.vfs, g)
+            system = roles.PLANNER.format(software=self.software, k=s["max_strategies"])
+            return [job("plan", m, system, ws, roles.plan_schema(s["max_strategies"]))
+                    for m in self.pick("planner", g, s["planners"])]
+        if a.kind == "verify":
+            cand = g["candidate"]
+            refutation = cand["kind"] == "refutation"
+            system = roles.VERIFIER.format(software=self.software,
+                                           artifact="counterexample.md" if refutation else "proof.md",
+                                           what="counterexample" if refutation else "proof")
+            ws = roles.verify_workspace(self.vfs, g)
+            return [job("verify", m, system, ws, roles.VERIFY_SCHEMA, roles.verify_check)
+                    for m in self.referees(g, cand, cand["author"])]
+        if a.kind == "glue":
+            st = tree.strats[a.strategy]
+            ws = roles.glue_workspace(self.vfs, g, st, [tree.goals[c]["statement"] for c in st["subgoals"]])
+            system = roles.VERIFIER.format(software=self.software, artifact="proof.md", what="proof")
+            return [job("glue", m, system, ws, roles.VERIFY_SCHEMA, roles.verify_check)
+                    for m in self.referees(g, st, st["author"])]
+        raise ValueError(a.kind)
+
+    # ------------------------------------------------------------ job execution (worker thread)
+    def execute(self, job: Job) -> JobResult:
+        res = JobResult(job)
+        t0 = time.monotonic()
+        jail = None
+        try:
+            jail = Jail(self.jail_root / job.id, self.toolchains, self.cfg["sandbox"]["network"])
+            self.vfs.checkout(job.workspace, jail.work)
+            ag = self.cfg.agent
+            out = run_agent(self.brains[job.model], job.system, job.task, jail, job.schema, job.submit_check,
+                            ag["max_steps"], ag["shell_timeout"], ag["max_shell_timeout"], ag["task_timeout"],
+                            lambda n, tool, arg: self.progress(job, n, tool, arg))
+            res.result, res.error, res.usage, res.steps = out.result, out.error, out.usage, out.steps
+            res.transcript = self.cas.put_json(out.transcript)
+            res.out_tree = self.vfs.commit(jail.work)
+            if job.kind == "prove" and job.formal and out.result and out.result["outcome"] == "proved":
+                source = self.vfs.read_text(res.out_tree, "Proof.lean")
+                if source:
+                    res.lean_ok, res.lean_log = self.lean_check(job.id, source, job.formal)
+                else:
+                    res.lean_ok, res.lean_log = False, "no Proof.lean was written"
+        except Exception as e:  # a worker must always report back
+            res.error = f"harness error: {type(e).__name__}: {e}\n{traceback.format_exc(limit=4)}"
+        finally:
+            if jail:
+                jail.destroy()
+        res.seconds = time.monotonic() - t0
+        return res
+
+    def progress(self, job: Job, step: int, tool: str, arg: str) -> None:
+        """Record a worker's tool call (called from worker threads)."""
+        msg = f"    {job.id} {job.model} step {step}: {tool} {arg}".rstrip()
+        self.db.log(job.run, "step", msg=msg, job=job.id)
+        if self.verbose:
+            self.echo(f"[{time.strftime('%H:%M:%S')}] {msg}")
+
+    def lean_check(self, job_id: str, source: str, prop: str) -> tuple[bool, str]:
+        jail = Jail(self.jail_root / f"{job_id}-lean", self.toolchains, network=False)
+        try:
+            return lean.check(jail, source, prop, self.cfg.agent["lean_timeout"])
+        finally:
+            jail.destroy()
+
+    # ------------------------------------------------------------ applying results (main thread)
+    def note(self, g: dict, kind: str, text: str, model: str | None = None) -> None:
+        g["notes"].append({"kind": kind, "text": text, "model": model})
+
+    def apply(self, tree: Tree, a: Action, results: list[JobResult]) -> None:
+        g = tree.goals[a.goal]
+        rid = tree.run
+        if g["status"] != OPEN:  # settled by another route while this task ran
+            return
+        if a.kind == "prove":
+            self.apply_prove(tree, g, results[0])
+        elif a.kind == "plan":
+            self.apply_plan(tree, g, results)
+        elif a.kind == "verify":
+            self.apply_verify(tree, g, *self.review(g["candidate"], results))
+        else:
+            st = tree.strats[a.strategy]
+            decision, verdicts, who = self.review(st, results)
+            if decision == "accept":
+                st["glue_status"] = "ok"
+                self.emit(rid, "glue_ok", f"  strategy {st['id']} glue accepted by {', '.join(who)}")
+            elif decision == "reject":
+                st["glue_status"] = "rejected"
+                st["why_dead"] = "glue argument rejected: " + roles.render_issues(verdicts)
+                self.emit(rid, "glue_rejected", f"  strategy {st['id']} glue REJECTED")
+            elif decision == "void":
+                st["glue_status"], st["why_dead"] = "rejected", "its glue argument could not be reviewed"
+            else:
+                self.emit(rid, "review_incomplete", f"  strategy {st['id']} glue review incomplete; asking another referee")
+            tree.save(st)
+        tree.save(g)
+
+    def apply_prove(self, tree: Tree, g: dict, r: JobResult) -> None:
+        rid, model = tree.run, r.job.model
+        if not r.result:
+            g["direct_attempts"] += 1
+            self.emit(rid, "prove_failed", f"  {g['id']} attempt by {model} failed: {(r.error or '')[:200]}")
+            return
+        outcome, summary = r.result["outcome"], r.result["summary"]
+        if outcome == "stuck":
+            g["direct_attempts"] += 1
+            g["repairable"] = False
+            self.note(g, "insight", r.result.get("insights", summary), model)
+            self.emit(rid, "stuck", f"  {g['id']} {model} is stuck: {summary[:160]}")
+            return
+        if outcome == "refuted":
+            text = self.vfs.read_text(r.out_tree, "counterexample.md") or summary
+            g["candidate"] = {"kind": "refutation", "author": model, "attempt": r.job.id, "tree": r.out_tree, "text": text}
+            self.emit(rid, "candidate", f"  {g['id']} {model} claims a COUNTEREXAMPLE; sending to referees")
+            return
+        text = self.vfs.read_text(r.out_tree, "proof.md") or ""
+        if g["formal"]:
+            source = self.vfs.read_text(r.out_tree, "Proof.lean") or ""
+            if r.lean_ok:
+                g["status"], g["candidate"] = PROVED, None
+                g["proof"] = {"via": "direct", "trust": "formal", "author": model, "attempt": r.job.id,
+                              "text": text, "lean": source, "referees": ["lean"]}
+                self.emit(rid, "proved", f"  {g['id']} PROVED by {model}, checked by the Lean kernel")
+                return
+            self.note(g, "review", f"The Lean proof was rejected by the kernel check:\n{r.lean_log}", model)
+            self.emit(rid, "lean_failed", f"  {g['id']} Lean check failed for {model}'s proof")
+            if self.cfg.search["require_formal"] or not text:
+                g["direct_attempts"] += 1
+                g["last_proof"], g["repairable"] = (f"```lean\n{source}\n```" if source else None), bool(source)
+                return
+        g["candidate"] = {"kind": "proof", "author": model, "attempt": r.job.id, "tree": r.out_tree, "text": text}
+        self.emit(rid, "candidate", f"  {g['id']} {model} submitted a proof; sending to referees")
+
+    def apply_verify(self, tree: Tree, g: dict, decision: str, verdicts: list[dict], referees: list[str]) -> None:
+        rid, cand = tree.run, g["candidate"]
+        if decision == "retry":
+            self.emit(rid, "review_incomplete", f"  {g['id']} review incomplete; asking another referee")
+            return
+        if decision == "void":
+            g["candidate"] = None
+            g["direct_attempts"] += 1
+            self.emit(rid, "review_failed", f"  {g['id']} review produced no verdict; attempt discarded")
+            return
+        accepted = decision == "accept"
+        g["candidate"] = None
+        who = ", ".join(referees)
+        if cand["kind"] == "proof":
+            if accepted:
+                g["status"] = PROVED
+                g["proof"] = {"via": "direct", "trust": "reviewed", "author": cand["author"],
+                              "attempt": cand["attempt"], "text": cand["text"], "referees": referees}
+                self.emit(rid, "proved", f"  {g['id']} PROVED by {cand['author']}, accepted by {who}")
+            else:
+                rejecting = [v for v in verdicts if v["verdict"] == "reject"]
+                g["direct_attempts"] += 1
+                g["last_proof"] = cand["text"]
+                g["repairable"] = not any(i["severity"] == "fatal" for v in rejecting for i in v["issues"])
+                self.note(g, "review", roles.render_issues(verdicts), cand["author"])
+                self.emit(rid, "rejected", f"  {g['id']} proof by {cand['author']} REJECTED "
+                          f"({'gaps' if g['repairable'] else 'fatal flaw'}): {rejecting[0]['summary'][:160]}")
+        elif accepted:
+            g["status"] = REFUTED
+            g["refutation"] = {"author": cand["author"], "attempt": cand["attempt"], "text": cand["text"], "referees": referees}
+            self.emit(rid, "refuted", f"  {g['id']} REFUTED by {cand['author']}, confirmed by {who}")
+        else:
+            g["direct_attempts"] += 1
+            self.note(g, "review", "A claimed counterexample to this goal was rejected:\n" + roles.render_issues(verdicts),
+                      cand["author"])
+            self.emit(rid, "rejected", f"  {g['id']} counterexample by {cand['author']} rejected")
+
+    def apply_plan(self, tree: Tree, g: dict, results: list[JobResult]) -> None:
+        rid = tree.run
+        g["expansions"] += 1
+        per_author = []
+        for r in results:
+            if r.result:
+                ranked = sorted(r.result["strategies"], key=lambda s: -s.get("confidence", 0.5))
+                per_author.append([(r.job.model, s) for s in ranked])
+            else:
+                self.emit(rid, "plan_failed", f"  {g['id']} planner {r.job.model} failed: {(r.error or '')[:200]}")
+        # Interleave authors so the kept strategies stay diverse.
+        merged = [p for rank in range(max(map(len, per_author), default=0)) for lst in per_author for p in lst[rank:rank + 1]]
+        added = 0
+        for model, s in merged[: self.cfg.search["max_strategies"]]:
+            subgoals = [{**sg, "uses": [u - 1 for u in sg.get("uses", []) if isinstance(u, int)]} for sg in s["subgoals"]]
+            st = tree.add_strategy(g, s["title"], s.get("outline", ""), s["glue"], subgoals, model, s.get("confidence", 0.5))
+            if isinstance(st, str):
+                self.emit(rid, "strategy_invalid", f"  {g['id']} strategy '{s['title'][:50]}' discarded: {st}")
+                continue
+            added += 1
+            self.emit(rid, "strategy", f"  {g['id']} strategy {st['id']} by {model}: {s['title'][:70]} "
+                      f"({len(st['subgoals'])} subgoals)")
+        if not added:
+            self.emit(rid, "plan_empty", f"  {g['id']} planning produced no usable strategy")
+
+    # ------------------------------------------------------------ main loop
+    def run(self, rid: str, max_jobs: int | None = None, max_minutes: float | None = None) -> str:
+        """Work on a run until it is settled or the budget is spent.
+        Returns the run status: proved | refuted | failed | paused."""
+        s = self.cfg.search
+        max_jobs = max_jobs or s["max_jobs"]
+        deadline = time.monotonic() + 60 * (max_minutes or s["max_minutes"])
+        lock = self.lock(rid)
+        if not lock:
+            raise RuntimeError(f"run {rid} is already being worked on by another overmind process")
+        try:
+            return self._run(rid, max_jobs, deadline)
+        finally:
+            lock.close()
+
+    def lock(self, rid: str):
+        """Take the run's driver lock (one writer per run).  Returns the open lock
+        file, or None if another driver holds it.  Close the file to release."""
+        (self.cfg.home / "locks").mkdir(exist_ok=True)
+        f = open(self.cfg.home / "locks" / f"{rid}.lock", "w")
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            f.close()
+            return None
+        return f
+
+    # ------------------------------------------------------------ operator commands
+    def command(self, rid: str, op: str, **args) -> str:
+        """Queue an operator command for a run.  A live driver picks it up within a
+        second; if none is running it is applied here and now."""
+        if not self.runs.get(rid):
+            raise KeyError(f"no such run: {rid}")
+        cid = self.commands.insert({"run": rid, "op": op, "args": args, "status": "pending", "created": time.time()})
+        lock = self.lock(rid)
+        if lock:
+            try:
+                tree = self.tree(rid)
+                self.apply_commands(tree)
+                tree.evaluate()
+                if tree.root["status"] == OPEN and self.runs.get(rid)["status"] in ("failed", "running"):
+                    self.runs.update(rid, status="paused")
+            finally:
+                lock.close()
+        return cid
+
+    def apply_commands(self, tree: Tree) -> str | None:
+        """Apply pending commands in order.  Returns "pause" or "stop" if asked to."""
+        control, rid = None, tree.run
+        for c in self.commands.find({"run": rid, "status": "pending"}, order="created"):
+            try:
+                if c["op"] in ("pause", "stop"):
+                    control, msg = c["op"], f"{c['op']} requested"
+                else:
+                    msg = self.apply_command(tree, c["op"], c["args"])
+                self.commands.update(c["id"], status="done")
+                self.emit(rid, "operator", f"operator: {msg}")
+            except (KeyError, ValueError, TypeError) as e:
+                self.commands.update(c["id"], status="error", error=str(e))
+                self.emit(rid, "operator_error", f"operator command {c['op']} failed: {e}")
+        return control
+
+    def apply_command(self, tree: Tree, op: str, a: dict) -> str:
+        if a.get("goal") not in tree.goals:
+            raise KeyError(f"no such goal: {a.get('goal')}")
+        g = tree.goals[a["goal"]]
+        if op == "hint":
+            if not str(a.get("text", "")).strip():
+                raise ValueError("empty hint")
+            self.note(g, "hint", a["text"].strip(), "operator")
+            msg = f"hint added to {g['id']}"
+        elif op == "abandon":
+            if g["status"] != OPEN:
+                raise ValueError(f"{g['id']} is already {g['status']}")
+            g["status"], g["candidate"] = DEAD, None
+            msg = f"{g['id']} abandoned"
+        elif op == "reopen":
+            tree.reopen(g["id"])
+            msg = f"{g['id']} reopened with a fresh budget"
+        elif op == "set":
+            if a.get("difficulty") is not None:
+                g["difficulty"] = max(1, min(10, int(a["difficulty"])))
+            if a.get("models") is not None:
+                for role, names in a["models"].items():
+                    if role not in ("prover", "planner", "verifier") or any(n not in self.brains for n in names):
+                        raise ValueError(f"bad model assignment {role}={names}")
+                g["models"] = {r: n for r, n in a["models"].items() if n}
+            msg = f"{g['id']} updated (difficulty {g['difficulty']}, models {g['models'] or 'default'})"
+        elif op == "add_strategy":
+            if g["status"] != OPEN:
+                raise ValueError(f"{g['id']} is {g['status']}")
+            subs = [{"statement": str(x["statement"]).strip(), "context": x.get("context", ""),
+                     "difficulty": int(x.get("difficulty", 5)), "uses": [u - 1 for u in x.get("uses", [])]}
+                    for x in a.get("subgoals", []) if str(x.get("statement", "")).strip()]
+            if not subs or not str(a.get("glue", "")).strip() or not str(a.get("title", "")).strip():
+                raise ValueError("a strategy needs a title, at least one subgoal, and a glue argument")
+            st = tree.add_strategy(g, a["title"].strip(), a.get("outline", ""), a["glue"].strip(), subs, "operator", 1.0)
+            if isinstance(st, str):
+                raise ValueError(st)
+            msg = f"strategy {st['id']} added to {g['id']} ({len(st['subgoals'])} subgoals); its glue will be refereed"
+        else:
+            raise ValueError(f"unknown command {op}")
+        tree.save(g)
+        return msg
+
+    def _run(self, rid: str, max_jobs: int, deadline: float) -> str:
+        s = self.cfg.search
+        tree = self.tree(rid)
+        run = self.runs.get(rid)
+        for stale in self.attempts.find({"run": rid, "status": "running"}):
+            self.attempts.update(stale["id"], status="aborted")
+        for c in self.commands.find({"run": rid, "status": "pending", "op": {"$in": ["pause", "stop"]}}):
+            self.commands.update(c["id"], status="done")  # left over from before this start
+        self.runs.update(rid, status="running")
+        self.emit(rid, "run_started", f"run {rid}: {' '.join(tree.root['statement'].split())[:120]}")
+
+        done: queue.Queue[JobResult] = queue.Queue()
+        batches: dict[str, dict] = {}  # batch id -> {action, waiting, results}
+        busy: set[str] = set()
+        started = 0
+        status = "paused"
+        pausing = False
+        try:
+            while True:
+                control = self.apply_commands(tree)
+                if control == "stop":
+                    self.emit(rid, "stopped", "stopped by operator; in-flight tasks are abandoned")
+                    break
+                if control == "pause" and not pausing:
+                    pausing = True
+                    self.emit(rid, "pausing", "pausing: no new tasks; waiting for tasks in flight")
+                for event, doc in tree.evaluate(busy):
+                    self.on_change(tree, event, doc)
+                root = tree.root
+                if root["status"] != OPEN:
+                    status = {PROVED: "proved", REFUTED: "refuted", DEAD: "failed"}[root["status"]]
+                    break
+                spent = pausing or started >= max_jobs or time.monotonic() > deadline
+                if not spent:
+                    for a in tree.select(s["workers"] - sum(b["waiting"] for b in batches.values()), busy):
+                        jobs = self.make_jobs(tree, a)
+                        if started + len(jobs) > max_jobs and started:
+                            spent = True
+                            break
+                        busy.add(a.node)
+                        batches[jobs[0].batch] = {"action": a, "waiting": len(jobs), "results": []}
+                        for j in jobs:
+                            started += 1
+                            self.attempts.insert({"id": j.id, "run": rid, "goal": j.goal, "node": a.node, "kind": j.kind,
+                                                  "model": j.model, "status": "running", "started": time.time(),
+                                                  "workspace": j.workspace})
+                            self.emit(rid, "job_started", f"{j.kind:<6} {a.node} -> {j.model}", job=j.id)
+                            threading.Thread(target=lambda j=j: done.put(self.execute(j)), daemon=True).start()
+                if not batches:
+                    if pausing:
+                        self.emit(rid, "paused", "paused by operator")
+                    elif spent:
+                        self.emit(rid, "budget", "budget spent; resume the run to continue")
+                    else:  # nothing running and nothing to do: evaluate() will settle the root
+                        status = "failed"
+                    break
+                try:
+                    r = done.get(timeout=1.0)  # wake regularly to hear operator commands
+                except queue.Empty:
+                    continue
+                run["jobs"] += 1
+                for k in ("input", "output"):
+                    run["tokens"][k] += r.usage.get(k, 0)
+                self.runs.update(rid, jobs=run["jobs"], tokens=run["tokens"])
+                self.attempts.update(r.job.id, status="done" if r.result else "failed", result=r.result, error=r.error,
+                                     out_tree=r.out_tree, transcript=r.transcript, usage=r.usage, steps=r.steps,
+                                     seconds=round(r.seconds, 1), lean_ok=r.lean_ok, lean_log=r.lean_log)
+                self.emit(rid, "job_done", f"{r.job.kind:<6} {batches[r.job.batch]['action'].node} <- {r.job.model} "
+                          f"({r.steps} steps, {r.seconds:.0f}s): {self.brief(r)}", job=r.job.id)
+                b = batches[r.job.batch]
+                b["results"].append(r)
+                b["waiting"] -= 1
+                if not b["waiting"]:
+                    del batches[r.job.batch]
+                    busy.discard(b["action"].node)
+                    self.apply(tree, b["action"], b["results"])
+        except KeyboardInterrupt:
+            self.emit(rid, "interrupted", "interrupted; resume the run to continue")
+        finally:
+            # Tasks still in flight are abandoned: their threads are daemons and
+            # their jails die with this process.
+            for b in batches.values():
+                self.emit(rid, "job_abandoned", f"abandoned in-flight {b['action'].kind} on {b['action'].node}")
+            for stale in self.attempts.find({"run": rid, "status": "running"}):
+                self.attempts.update(stale["id"], status="aborted")
+            shutil.rmtree(self.jail_root, ignore_errors=True)
+        self.runs.update(rid, status=status, finished=time.time())
+        self.emit(rid, "run_" + status, f"run {rid} {status.upper()}"
+                  + (f" (trust: {tree.trust()})" if status == "proved" else ""))
+        return status
+
+    @staticmethod
+    def brief(r: JobResult) -> str:
+        if not r.result:
+            return "FAILED " + (r.error or "").splitlines()[0][:120]
+        res = r.result
+        if "outcome" in res:
+            return res["outcome"]
+        if "verdict" in res:
+            return res["verdict"]
+        return f"{len(res.get('strategies', []))} strategies"
+
+    def on_change(self, tree: Tree, event: str, doc: dict) -> None:
+        rid = tree.run
+        if event == "strategy_dead":
+            g = tree.goals[doc["goal"]]
+            self.note(g, "failed_strategy", f"Strategy \"{doc['title']}\" ({doc['outline']}) failed: {doc['why_dead']}")
+            tree.save(g)
+            self.emit(rid, event, f"  strategy {doc['id']} is dead: {doc['why_dead'][:140]}")
+        elif event == "strategy_proved":
+            self.emit(rid, event, f"  strategy {doc['id']} complete: all subgoals proved")
+        elif event == "goal_proved":
+            self.emit(rid, event, f"  {doc['id']} PROVED by folding strategy {doc['proof']['strategy']}")
+        elif event == "goal_dead":
+            self.emit(rid, event, f"  {doc['id']} abandoned: every option exhausted")
