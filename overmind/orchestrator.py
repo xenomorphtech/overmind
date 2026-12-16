@@ -31,7 +31,7 @@ from .tree import DEAD, OPEN, PROVED, REFUTED, Action, Tree
 @dataclass
 class Job:
     id: str
-    kind: str  # prove | verify | plan | glue
+    kind: str  # prove | verify | plan (orchestrate) | explore | glue
     run: str
     batch: str
     goal: str
@@ -42,6 +42,8 @@ class Job:
     schema: dict
     submit_check: object = None
     formal: str | None = None
+    effort: str | None = None  # thinking effort, for models that take one
+    ref: str | None = None  # the exploration this job answers
 
 
 @dataclass
@@ -85,18 +87,78 @@ class Overmind:
                 Jail(d).destroy()
 
     # ------------------------------------------------------------ runs
+    def team(self, team: dict | None) -> tuple[dict, dict]:
+        """Turn a team choice into a goal's (models, efforts).
+
+            {"orchestrator": {"model": "codex", "effort": "high"},
+             "subagents": [{"model": "glm"}, {"model": "codex", "effort": "medium"}]}
+
+        The orchestrator plans; sub-agents prove, referee and explore.  Either part
+        may be omitted to keep the configured default.  Subgoals inherit the team."""
+        models, efforts = {}, {}
+        team = team or {}
+
+        def check(entry: dict) -> tuple[str, str | None]:
+            name, effort = entry.get("model"), entry.get("effort") or None
+            if name not in self.brains:
+                raise ValueError(f"unknown model {name!r}")
+            if effort and effort not in self.brains[name].efforts:
+                raise ValueError(f"model {name} does not take effort {effort!r}"
+                                 + (f" (choose from {', '.join(self.brains[name].efforts)})" if self.brains[name].efforts
+                                    else " (its effort is not adjustable)"))
+            return name, effort
+
+        if team.get("orchestrator"):
+            name, effort = check(team["orchestrator"])
+            models["planner"] = [name]
+            if effort:
+                efforts["planner"] = {name: effort}
+        if team.get("subagents"):
+            picked = [check(e) for e in team["subagents"]]
+            names = list(dict.fromkeys(n for n, _ in picked))
+            models.update(prover=names, verifier=names, explorer=names)
+            if any(e for _, e in picked):
+                efforts["worker"] = {n: e for n, e in picked if e}
+        return models, efforts
+
     def new_run(self, statement: str, context: str = "", formal: str | None = None,
-                models: dict | None = None, difficulty: int = 6, plan_first: bool = False) -> str:
+                models: dict | None = None, difficulty: int = 6, plan_first: bool = False,
+                team: dict | None = None) -> str:
+        team_models, efforts = self.team(team)
+        models = {**(models or {}), **team_models}
         rid = new_id("r")
         self.runs.insert({"id": rid, "statement": statement, "status": "new", "created": time.time(),
-                          "jobs": 0, "tokens": {"input": 0, "output": 0}})
+                          "jobs": 0, "tokens": {"input": 0, "output": 0}, "team": team or {}})
         tree = Tree(self.db, rid, self.cfg.search)
-        root, _ = tree.add_goal(statement, context, formal, [], 0, difficulty, models)
+        root, _ = tree.add_goal(statement, context, formal, [], 0, difficulty, models, efforts)
         if plan_first:  # skip direct attempts on the root and decompose straight away
             root["direct_attempts"] = self.cfg.search["max_direct_attempts"]
             tree.save(root)
         self.db.log(rid, "run_created", statement=statement)
         return rid
+
+    def delete_run(self, rid: str) -> None:
+        """Remove a run and everything recorded for it: goals, strategies, tasks,
+        commands, events and telemetry.  Refused while a driver is working on it.
+        Stored objects (workspace snapshots, transcripts) are content-addressed and
+        may be shared between runs, so they are left in the object store."""
+        if not self.runs.get(rid):
+            raise KeyError(f"no such run: {rid}")
+        lock = self.lock(rid)
+        if not lock:
+            raise RuntimeError(f"run {rid} is being worked on; stop it before deleting")
+        try:
+            with self.db._lock:
+                self.db.execute("BEGIN")
+                self.db.execute("DELETE FROM docs WHERE coll IN ('goals','strategies','attempts','commands') "
+                                "AND json_extract(body, '$.run') = ?", (rid,))
+                self.db.execute("DELETE FROM docs WHERE coll = 'runs' AND id = ?", (rid,))
+                self.db.execute("DELETE FROM events WHERE run = ?", (rid,))
+                self.db.execute("DELETE FROM kv WHERE ns IN (?, ?)", (f"transposition:{rid}", f"live:{rid}"))
+                self.db.execute("COMMIT")
+        finally:
+            lock.close()
+            (self.cfg.home / "locks" / f"{rid}.lock").unlink(missing_ok=True)
 
     def tree(self, rid: str) -> Tree:
         if not self.runs.get(rid):
@@ -112,7 +174,7 @@ class Overmind:
         """Choose n models for a role.  The roster rotates with the goal and its
         history, so different goals -- and successive attempts on one goal -- go to
         different models; models in `avoid` (e.g. the author) are used last."""
-        roster = goal["models"].get(role) or self.cfg["roles"][role]
+        roster = goal["models"].get(role) or self.cfg["roles"].get(role) or list(self.brains)
         roster = [m for m in roster if m in self.brains]
         if not roster:
             raise RuntimeError(f"no model configured for role '{role}'")
@@ -120,6 +182,11 @@ class Overmind:
         rot = roster[k:] + roster[:k]
         order = [m for m in rot if m not in avoid] + [m for m in rot if m in avoid]
         return [order[i % len(order)] for i in range(n)]
+
+    @staticmethod
+    def effort(goal: dict, kind: str, model: str) -> str | None:
+        group = "planner" if kind == "plan" else "worker"
+        return ((goal.get("efforts") or {}).get(group) or {}).get(model)
 
     def referees(self, goal: dict, item: dict, author: str) -> list[str]:
         """Models for the verdicts `item` (a candidate or a strategy) still lacks."""
@@ -155,9 +222,10 @@ class Overmind:
         batch = new_id("b")
         s = self.cfg.search
 
-        def job(kind, model, system, workspace, schema, check=None, formal=None):
+        def job(kind, model, system, workspace, schema, check=None, formal=None, ref=None):
             return Job(new_id("a"), kind, tree.run, batch, g["id"], model, system,
-                       "Your task is in /work/GOAL.md. Begin.", workspace, schema, check, formal)
+                       "Your task is in /work/GOAL.md. Begin.", workspace, schema, check, formal,
+                       self.effort(g, kind, model), ref)
 
         if a.kind == "prove":
             system = roles.PROVER.format(software=self.software, formal=roles.PROVER_FORMAL if g["formal"] else "")
@@ -166,9 +234,18 @@ class Overmind:
                         roles.prove_check(bool(g["formal"])), g["formal"])]
         if a.kind == "plan":
             ws = roles.plan_workspace(self.vfs, g)
-            system = roles.PLANNER.format(software=self.software, k=s["max_strategies"])
-            return [job("plan", m, system, ws, roles.plan_schema(s["max_strategies"]))
-                    for m in self.pick("planner", g, s["planners"])]
+            n = s["max_explorations"] if tree.can_explore(g) else 0
+            system = roles.ORCHESTRATOR.format(software=self.software, k=s["max_strategies"],
+                                               explore=roles.ORCHESTRATOR_EXPLORE.format(n=n) if n else "")
+            roster = g["models"].get("planner") or self.cfg["roles"]["planner"]
+            return [job("plan", m, system, ws, roles.plan_schema(s["max_strategies"], n), roles.plan_check)
+                    for m in self.pick("planner", g, min(s["planners"], len(roster)))]
+        if a.kind == "explore":
+            system = roles.EXPLORER.format(software=self.software)
+            pending = tree.pending_explorations(g)
+            return [job("explore", m, system, roles.explore_workspace(self.vfs, g, x), roles.EXPLORE_SCHEMA,
+                        roles.explore_check, ref=x["id"])
+                    for x, m in zip(pending, self.pick("explorer", g, len(pending)))]
         if a.kind == "verify":
             cand = g["candidate"]
             refutation = cand["kind"] == "refutation"
@@ -204,7 +281,7 @@ class Overmind:
             ag = self.cfg.agent
             out = run_agent(self.brains[job.model], job.system, job.task, jail, job.schema, job.submit_check,
                             ag["max_steps"], ag["shell_timeout"], ag["max_shell_timeout"], ag["task_timeout"],
-                            on_event)
+                            on_event, job.effort)
             live.phase("finishing")
             res.result, res.error, res.usage, res.steps = out.result, out.error, out.usage, out.steps
             res.transcript = self.cas.put_json(out.transcript)
@@ -252,6 +329,8 @@ class Overmind:
             self.apply_prove(tree, g, results[0])
         elif a.kind == "plan":
             self.apply_plan(tree, g, results)
+        elif a.kind == "explore":
+            self.apply_explore(tree, g, results)
         elif a.kind == "verify":
             self.apply_verify(tree, g, *self.review(g["candidate"], results))
         else:
@@ -345,29 +424,78 @@ class Overmind:
             self.emit(rid, "rejected", f"  {g['id']} counterexample by {cand['author']} rejected")
 
     def apply_plan(self, tree: Tree, g: dict, results: list[JobResult]) -> None:
-        rid = tree.run
-        g["expansions"] += 1
-        per_author = []
+        """Fold the orchestrators' decisions into the goal: strategies become AND
+        nodes, explorations become pending subtasks, "direct" releases the goal to
+        a single worker."""
+        rid, s = tree.run, self.cfg.search
+        per_author, questions, direct = [], [], []
         for r in results:
-            if r.result:
-                ranked = sorted(r.result["strategies"], key=lambda s: -s.get("confidence", 0.5))
-                per_author.append([(r.job.model, s) for s in ranked])
+            if not r.result:
+                self.emit(rid, "plan_failed", f"  {g['id']} orchestrator {r.job.model} failed: {(r.error or '')[:200]}")
+                continue
+            decision = r.result["decision"]
+            self.emit(rid, "decision", f"  {g['id']} orchestrator {r.job.model} decides: {decision.upper()} -- "
+                      f"{' '.join(r.result['analysis'].split())[:150]}")
+            if decision == "decompose":
+                ranked = sorted(r.result["strategies"], key=lambda x: -x.get("confidence", 0.5))
+                per_author.append([(r.job.model, x) for x in ranked])
+            elif decision == "explore":
+                questions += [(r.job.model, x) for x in r.result["explorations"]]
             else:
-                self.emit(rid, "plan_failed", f"  {g['id']} planner {r.job.model} failed: {(r.error or '')[:200]}")
+                direct.append(r.job.model)
         # Interleave authors so the kept strategies stay diverse.
         merged = [p for rank in range(max(map(len, per_author), default=0)) for lst in per_author for p in lst[rank:rank + 1]]
         added = 0
-        for model, s in merged[: self.cfg.search["max_strategies"]]:
-            subgoals = [{**sg, "uses": [u - 1 for u in sg.get("uses", []) if isinstance(u, int)]} for sg in s["subgoals"]]
-            st = tree.add_strategy(g, s["title"], s.get("outline", ""), s["glue"], subgoals, model, s.get("confidence", 0.5))
+        for model, x in merged[: s["max_strategies"]]:
+            subgoals = [{**sg, "uses": [u - 1 for u in sg.get("uses", []) if isinstance(u, int)]} for sg in x["subgoals"]]
+            st = tree.add_strategy(g, x["title"], x.get("outline", ""), x["glue"], subgoals, model, x.get("confidence", 0.5))
             if isinstance(st, str):
-                self.emit(rid, "strategy_invalid", f"  {g['id']} strategy '{s['title'][:50]}' discarded: {st}")
+                self.emit(rid, "strategy_invalid", f"  {g['id']} strategy '{x['title'][:50]}' discarded: {st}")
                 continue
             added += 1
-            self.emit(rid, "strategy", f"  {g['id']} strategy {st['id']} by {model}: {s['title'][:70]} "
+            self.emit(rid, "strategy", f"  {g['id']} strategy {st['id']} by {model}: {x['title'][:70]} "
                       f"({len(st['subgoals'])} subgoals)")
-        if not added:
-            self.emit(rid, "plan_empty", f"  {g['id']} planning produced no usable strategy")
+        asked = set()
+        if questions and tree.can_explore(g):
+            g["explore_rounds"] = g.get("explore_rounds", 0) + 1
+            g.setdefault("explorations", [])
+            for model, x in questions:
+                key = " ".join(x["question"].lower().split())
+                if key in asked or len(asked) >= s["max_explorations"]:
+                    continue
+                asked.add(key)
+                g["explorations"].append({"id": new_id("x"), "kind": x["kind"], "question": x["question"].strip(),
+                                          "by": model, "round": g["explore_rounds"], "status": "pending",
+                                          "model": None, "summary": None, "attempt": None})
+                self.emit(rid, "exploration", f"  {g['id']} exploration ordered ({x['kind']}): {' '.join(x['question'].split())[:110]}")
+        if added or not asked:
+            g["expansions"] += 1  # a round that only orders explorations does not use up a planning round
+        if direct and not added and not asked:
+            g["direct_ok"] = True
+        if not (added or asked or direct):
+            self.emit(rid, "plan_empty", f"  {g['id']} orchestration produced nothing usable")
+
+    def apply_explore(self, tree: Tree, g: dict, results: list[JobResult]) -> None:
+        """Findings are recorded as notes on the goal: unrefereed leads that the
+        orchestrator (called next) and later workers on this goal will see."""
+        rid = tree.run
+        by_id = {x["id"]: x for x in g.get("explorations") or []}
+        for r in results:
+            x = by_id.get(r.job.ref)
+            if not x:
+                continue
+            x.update(model=r.job.model, attempt=r.job.id)
+            text = self.vfs.read_text(r.out_tree, "findings.md") if r.result and r.out_tree else None
+            if not text:
+                x["status"] = "failed"
+                self.emit(rid, "explore_failed", f"  {g['id']} exploration by {r.job.model} failed: {(r.error or 'no findings')[:160]}")
+                continue
+            x.update(status="done", summary=r.result["summary"])
+            if len(text) > 12000:
+                text = text[:12000] + "\n… [truncated]"
+            self.note(g, "finding", f"Question ({x['kind'].replace('_', ' ')}): {x['question']}\n\n"
+                      f"Findings (from an exploratory sub-agent; not refereed):\n\n{text}", r.job.model)
+            self.emit(rid, "finding", f"  {g['id']} finding from {r.job.model}: {' '.join(r.result['summary'].split())[:150]}")
 
     # ------------------------------------------------------------ main loop
     def run(self, rid: str, max_jobs: int | None = None, max_minutes: float | None = None) -> str:
@@ -453,9 +581,11 @@ class Overmind:
                 g["difficulty"] = max(1, min(10, int(a["difficulty"])))
             if a.get("models") is not None:
                 for role, names in a["models"].items():
-                    if role not in ("prover", "planner", "verifier") or any(n not in self.brains for n in names):
+                    if role not in ("prover", "planner", "verifier", "explorer") or any(n not in self.brains for n in names):
                         raise ValueError(f"bad model assignment {role}={names}")
                 g["models"] = {r: n for r, n in a["models"].items() if n}
+            if a.get("team") is not None:  # orchestrator / sub-agents / efforts, as at run creation
+                g["models"], g["efforts"] = self.team(a["team"])
             msg = f"{g['id']} updated (difficulty {g['difficulty']}, models {g['models'] or 'default'})"
         elif op == "add_strategy":
             if g["status"] != OPEN:
@@ -519,9 +649,11 @@ class Overmind:
                         for j in jobs:
                             started += 1
                             self.attempts.insert({"id": j.id, "run": rid, "goal": j.goal, "node": a.node, "kind": j.kind,
-                                                  "model": j.model, "status": "running", "started": time.time(),
+                                                  "model": j.model, "effort": j.effort, "ref": j.ref,
+                                                  "status": "running", "started": time.time(),
                                                   "workspace": j.workspace})
-                            self.emit(rid, "job_started", f"{j.kind:<6} {a.node} -> {j.model}", job=j.id)
+                            self.emit(rid, "job_started", f"{j.kind:<7} {a.node} -> {j.model}"
+                                      + (f" ({j.effort})" if j.effort else ""), job=j.id)
                             threading.Thread(target=lambda j=j: done.put(self.execute(j)), daemon=True).start()
                 if not batches:
                     if pausing:
@@ -542,7 +674,7 @@ class Overmind:
                 self.attempts.update(r.job.id, status="done" if r.result else "failed", result=r.result, error=r.error,
                                      out_tree=r.out_tree, transcript=r.transcript, usage=r.usage, steps=r.steps,
                                      seconds=round(r.seconds, 1), lean_ok=r.lean_ok, lean_log=r.lean_log)
-                self.emit(rid, "job_done", f"{r.job.kind:<6} {batches[r.job.batch]['action'].node} <- {r.job.model} "
+                self.emit(rid, "job_done", f"{r.job.kind:<7} {batches[r.job.batch]['action'].node} <- {r.job.model} "
                           f"({r.steps} steps, {r.seconds:.0f}s): {self.brief(r)}", job=r.job.id)
                 b = batches[r.job.batch]
                 b["results"].append(r)
@@ -575,7 +707,10 @@ class Overmind:
             return res["outcome"]
         if "verdict" in res:
             return res["verdict"]
-        return f"{len(res.get('strategies', []))} strategies"
+        if "decision" in res:
+            n = len(res.get("strategies") or []) if res["decision"] == "decompose" else len(res.get("explorations") or [])
+            return res["decision"] + (f" ({n})" if res["decision"] != "direct" else "")
+        return "findings reported"
 
     def on_change(self, tree: Tree, event: str, doc: dict) -> None:
         rid = tree.run

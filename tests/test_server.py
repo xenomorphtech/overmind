@@ -29,6 +29,7 @@ class ServerTest(unittest.TestCase):
         data = copy.deepcopy(DEFAULTS)
         data["models"] = {"m1": {}, "m2": {}}
         data["roles"] = {r: ["m1", "m2"] for r in ("prover", "planner", "verifier")}
+        data["search"]["orchestrate_first"] = False
         cfg = Config(home, data)
         self.gate = threading.Event()
 
@@ -71,8 +72,18 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.call("/api/runs", {"statement": " "})[0], 400)
 
     def test_create_start_steer_and_watch_a_run(self):
-        status, out = self.call("/api/runs", {"statement": "ROOT CLAIM", "difficulty": 3})
+        models = self.call("/api/models")[1]
+        self.assertEqual([(m["name"], m["efforts"]) for m in models], [("m1", ["low", "high"]), ("m2", ["low", "high"])])
+        bad = {"statement": "X", "team": {"orchestrator": {"model": "m1", "effort": "absurd"}}}
+        self.assertEqual(self.call("/api/runs", bad)[0], 400)
+        team = {"orchestrator": {"model": "m2", "effort": "high"}, "subagents": [{"model": "m1", "effort": None}, {"model": "m2", "effort": "low"}]}
+        status, out = self.call("/api/runs", {"statement": "ROOT CLAIM", "difficulty": 3, "team": team})
         self.assertEqual(status, 200)
+        goal = self.call(f"/api/runs/{out['run']}")[1]["goals"][0]
+        self.assertEqual(goal["models"], {"planner": ["m2"], "prover": ["m1", "m2"], "verifier": ["m1", "m2"], "explorer": ["m1", "m2"]})
+        self.assertEqual(goal["efforts"], {"planner": {"m2": "high"}, "worker": {"m2": "low"}})
+        self.assertEqual(self.call(f"/api/runs/{out['run']}/command", {"op": "set", "goal": goal["id"], "team": {}})[0], 200)
+        self.assertEqual(self.call(f"/api/runs/{out['run']}")[1]["goals"][0]["models"], {})
         rid = out["run"]
         snap = self.call(f"/api/runs/{rid}")[1]
         root = snap["root"]
@@ -102,6 +113,7 @@ class ServerTest(unittest.TestCase):
         self.assertEqual([t["kind"] for t in live["transcript"]], ["assistant", "tool"])  # turn 1 and its tool result
         self.assertEqual(live["live"]["turns"][0]["tools"][0]["name"], "shell")
         self.assertEqual(self.call(f"/api/runs/{rid}/start", {})[0], 409)
+        self.assertEqual(self.call(f"/api/runs/{rid}/delete", {})[0], 409)  # not while it is being worked on
 
         self.gate.set()
         for _ in range(300):
@@ -125,6 +137,17 @@ class ServerTest(unittest.TestCase):
         text = self.call(f"/api/attempts/{attempts[0]['id']}/file?path=proof.md")[1]["text"]
         self.assertEqual(text, "PROOF TEXT")
         self.assertIn("PROOF TEXT", self.call(f"/api/runs/{rid}/report")[1]["markdown"])
+
+        other = [self.call("/api/runs", {"statement": "KEEP ME"})[1]["run"]]
+        self.assertEqual(self.call(f"/api/runs/{rid}/delete", {})[0], 200)
+        self.assertEqual([r["id"] for r in self.call("/api/runs")[1]], other)
+        self.assertEqual(self.call(f"/api/runs/{rid}")[0], 404)
+        self.assertEqual(self.call(f"/api/runs/{rid}/delete", {})[0], 404)
+        db = self.app.om.db
+        for coll in ("goals", "strategies", "attempts", "commands"):
+            self.assertEqual(db.coll(coll).find({"run": rid}), [])
+        self.assertEqual(db.events(rid), [])
+        self.assertEqual(len(db.coll("goals").find({"run": other[0]})), 1)  # other runs are untouched
 
 
 @unittest.skipUnless(shutil.which("bwrap"), "bubblewrap not installed")

@@ -157,7 +157,9 @@ def cmd_doctor(args) -> int:
             t0 = time.monotonic()
             rep = build(name, mcfg).complete("Be brief.", [{"role": "user", "text": "Call answer with 6*7."}], tool)
             good = bool(rep.tool_calls) and rep.tool_calls[0].arguments.get("n") == 42
-            line(good, name, f"{mcfg['model']} answered in {time.monotonic() - t0:.1f}s")
+            brain = build(name, mcfg)
+            efforts = f"; effort levels: {', '.join(brain.efforts)}" if brain.efforts else "; effort not adjustable"
+            line(good, name, f"{mcfg['model']} answered in {time.monotonic() - t0:.1f}s{efforts}")
         except ModelError as e:
             line(False, name, str(e)[:300])
     print("roles:")
@@ -176,6 +178,20 @@ def _parse_models(specs: list[str]) -> dict:
     return out
 
 
+def _parse_team(orchestrator: str | None, subagents: str | None) -> dict | None:
+    """--orchestrator codex:high --subagents glm,codex:medium  ->  a team dict."""
+    def entry(spec: str) -> dict:
+        model, _, effort = spec.strip().partition(":")
+        return {"model": model, "effort": effort or None}
+
+    team = {}
+    if orchestrator:
+        team["orchestrator"] = entry(orchestrator)
+    if subagents:
+        team["subagents"] = [entry(x) for x in subagents.split(",") if x.strip()]
+    return team or None
+
+
 def cmd_run(args) -> int:
     cfg = Config.load(args.config)
     statement = Path(args.file).read_text() if args.file else args.statement
@@ -189,7 +205,8 @@ def cmd_run(args) -> int:
             if n not in cfg["models"]:
                 raise SystemExit(f"unknown model {n!r}")
     om = Overmind(cfg, verbose=args.verbose)
-    rid = om.new_run(statement.strip(), context, formal, models, args.difficulty, args.plan_first)
+    rid = om.new_run(statement.strip(), context, formal, models, args.difficulty, args.plan_first,
+                     _parse_team(args.orchestrator, args.subagents))
     return _drive(om, rid, args)
 
 
@@ -217,6 +234,14 @@ def cmd_runs(args) -> int:
     for r in om.runs.find(order="created"):
         when = time.strftime("%Y-%m-%d %H:%M", time.localtime(r["created"]))
         print(f"{r['id']}  {when}  {r['status']:<8} {r['jobs']:>3} tasks  {' '.join(r['statement'].split())[:80]}")
+    return 0
+
+
+def cmd_delete(args) -> int:
+    om = Overmind(Config.load(args.config))
+    for rid in args.runs:
+        om.delete_run(rid)
+        print(f"deleted {rid}")
     return 0
 
 
@@ -362,6 +387,10 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--difficulty", type=int, default=6, help="1-10 guess for the root (default 6)")
     s.add_argument("--models", action="append", metavar="ROLE=M1,M2",
                    help="restrict a role to these models for this run (repeatable)")
+    s.add_argument("--orchestrator", metavar="MODEL[:EFFORT]",
+                   help="the model that directs the run: splits goals, orders explorations (e.g. codex:high)")
+    s.add_argument("--subagents", metavar="M[:EFFORT],...",
+                   help="models the orchestrator's subtasks go to: provers, referees, explorers (e.g. glm,codex:medium)")
     s.add_argument("--plan-first", action="store_true",
                    help="skip direct attempts on the root; decompose it immediately")
     budget(s)
@@ -373,6 +402,9 @@ def main(argv: list[str] | None = None) -> int:
     s.set_defaults(fn=cmd_resume)
 
     sub.add_parser("runs", help="list runs").set_defaults(fn=cmd_runs)
+    s = sub.add_parser("delete", help="delete runs and everything recorded for them")
+    s.add_argument("runs", nargs="+")
+    s.set_defaults(fn=cmd_delete)
     s = sub.add_parser("status", help="show a run's goal tree")
     s.add_argument("run")
     s.add_argument("--attempts", action="store_true", help="also list every task")

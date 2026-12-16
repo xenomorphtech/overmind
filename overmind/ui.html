@@ -150,6 +150,12 @@ footer:not(.busy) { height: 190px; } footer.closed:not(.busy), footer.closed { h
 #events .proved, #events .goal_proved, #events .run_proved, #events .glue_ok, #events .strategy_proved { color: var(--ok); }
 #events .rejected, #events .refuted, #events .glue_rejected, #events .strategy_dead, #events .goal_dead,
 #events .prove_failed, #events .operator_error, #events .driver_error, #events .run_failed { color: var(--bad); }
+#events .decision, #events .exploration, #events .finding { color: var(--warn); }
+.team { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; display: grid; gap: 8px; }
+.team .line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.team .line > .who { width: 7.5em; font-weight: 600; font-size: 13px; }
+.team select { padding: 4px 6px; }
+.team .sub { border: 0; padding: 0; margin: 0; display: inline-flex; align-items: center; gap: 5px; margin-right: 12px; }
 #events .operator, #events .pausing, #events .paused, #events .stopped { color: var(--accent); }
 #events .step { color: var(--muted); }
 
@@ -180,6 +186,7 @@ dialog .err { color: var(--bad); margin-top: 8px; min-height: 1.2em; }
   <button id="b-pause" title="Finish tasks in flight, start no new ones">Pause</button>
   <button id="b-stop" class="danger" title="Stop now and abandon tasks in flight">Stop</button>
   <button id="b-report">Write-up</button>
+  <button id="b-delete" class="danger" title="Delete this run and everything recorded for it">Delete</button>
   <button id="b-new">New run</button>
   <form id="f-out" method="post" action="/logout" hidden><button>Sign out</button></form>
 </header>
@@ -215,6 +222,8 @@ dialog .err { color: var(--bad); margin-top: 8px; min-height: 1.2em; }
   <textarea id="n-context" rows="3"></textarea>
   <label for="n-formal">Lean 4 proposition <span class="hint">(optional; a kernel-checked proof then settles the root)</span></label>
   <textarea id="n-formal" rows="2" placeholder="∀ n : ℕ, 2 ∣ n * (n + 1)"></textarea>
+  <label>Team <span class="hint">(the orchestrator splits the work and orders explorations; sub-agents prove, referee and explore)</span></label>
+  <div id="n-team" class="team"></div>
   <label for="n-difficulty">Difficulty guess, 1–10</label>
   <input id="n-difficulty" type="number" min="1" max="10" value="6">
   <div style="margin-top:10px">
@@ -246,8 +255,8 @@ dialog .err { color: var(--bad); margin-top: 8px; min-height: 1.2em; }
   <h2>Goal settings</h2>
   <label for="g-difficulty">Difficulty, 1–10 <span class="hint">(higher = scheduled later, decomposed sooner)</span></label>
   <input id="g-difficulty" type="number" min="1" max="10">
-  <label>Models allowed on this goal <span class="hint">(none ticked in a row = the configured default)</span></label>
-  <div id="g-models"></div>
+  <label>Team for this goal <span class="hint">(applies to this goal and to subgoals created from now on)</span></label>
+  <div id="g-team" class="team"></div>
   <div class="err"></div>
   <div class="buttons"><button value="cancel" formnovalidate>Cancel</button><button class="primary" value="ok">Save</button></div>
 </form></dialog>
@@ -376,7 +385,7 @@ function sampleRates(snap) {
 }
 
 /* ---------- state of a node, as shown ---------- */
-const KIND = { prove: "proving", plan: "planning", verify: "under review", glue: "glue under review" };
+const KIND = { prove: "proving", plan: "orchestrating", explore: "exploring", verify: "under review", glue: "glue under review" };
 function busyOn(id) { return (S.snap.running || []).filter((a) => a.node === id); }
 function goalState(g) {
   const busy = busyOn(g.id);
@@ -559,6 +568,13 @@ function drawDetail() {
     if (g.candidate) out.push(...section(g.candidate.kind === "proof" ? "Proof awaiting review" : "Counterexample awaiting review",
       el("div.muted", { text: "by " + g.candidate.author + ((g.candidate.referees || []).length ? "; accepted so far by " + g.candidate.referees.join(", ") : "") }), fold("Text", g.candidate.text, false)));
     if (g.status === "open" && g.last_proof && !g.candidate) out.push(fold("Last rejected proof", g.last_proof, false));
+    const xs = g.explorations || [];
+    if (xs.length) out.push(...section("Explorations ordered by the orchestrator", el("ul.plain", {}, xs.map((x) =>
+      el("li.note." + (x.status === "done" ? "hint" : x.status === "failed" ? "failed_strategy" : "review"), {},
+        el("div.muted", { text: `${x.kind.replace("_", " ")} · ${x.status}` + (x.model ? " · " + x.model : "") + ` · asked by ${x.by}` }),
+        el("div.text", { text: x.question }),
+        x.summary ? el("div.text", { style: "margin-top:3px" }, el("b", { text: "Finding: " }), x.summary) : null,
+        x.attempt ? el("button.link", { text: "open the sub-agent's task", onclick: () => viewAttempt(x.attempt) }) : null)))));
     if (g.strategies.length) out.push(...section("Strategies", el("ul.plain", {}, g.strategies.map((sid) => {
       const x = snap.strategies.find((y) => y.id === sid), xs = stratState(x);
       return el("li.row", {}, el("span.chip." + xs.cls, { text: xs.label }), el("span.grow", {}, link(sid, short(x.title, 70))), el("span.muted", { text: x.author }));
@@ -566,12 +582,12 @@ function drawDetail() {
     if (g.notes.length) out.push(...section("Notes carried to future workers", el("ul.plain", {}, g.notes.map((n) =>
       el("li.note." + n.kind, {}, el("div.muted", { text: n.kind.replace("_", " ") + (n.model ? " · " + n.model : "") }),
         n.text.length > 320 ? fold(short(n.text, 110), n.text, false) : el("div.text", { text: n.text }))))));
-    const L = snap.limits, roles = Object.entries(g.models || {}).filter(([, v]) => v.length);
+    const L = snap.limits;
     out.push(...section("Budget and settings", el("dl.kv", {},
       el("dt", { text: "Proof attempts" }), el("dd", { text: `${g.direct_attempts} of ${L.max_direct_attempts} used` }),
       el("dt", { text: "Planning rounds" }), el("dd", { text: `${g.expansions} of ${L.max_expansions} used` + (g.depth >= L.max_depth ? " (at maximum depth: cannot be split)" : "") }),
       el("dt", { text: "Difficulty" }), el("dd", { text: g.difficulty + " of 10" }),
-      el("dt", { text: "Models" }), el("dd", { text: roles.length ? roles.map(([r, v]) => r + ": " + v.join(", ")).join("; ") : "configured default" }),
+      el("dt", { text: "Team" }), el("dd", { text: teamText(teamOf(g)) }),
       el("dt", { text: "Id" }), el("dd.mono", { text: g.id }))));
     const open = g.status === "open";
     out.push(el("div.actions", {},
@@ -600,7 +616,7 @@ function drawDetail() {
   else if (!S.attempts.length) out.push(el("p.muted", { text: "No task has run here yet." }));
   else out.push(el("ul.plain", {}, S.attempts.map((a) => el("li", {}, el("button.task", { onclick: () => viewAttempt(a.id) },
     el("span.row", {}, el("span.chip." + (a.status === "done" ? "proved" : a.status === "running" ? "running" : a.status === "failed" ? "rejected" : ""), { text: a.status }),
-      el("b", { text: a.kind }), el("span", { text: a.model }), el("span.muted.grow", { text: (a.steps != null ? a.steps + " steps · " : "") + (a.seconds != null ? Math.round(a.seconds) + "s" : "") }),
+      el("b", { text: a.kind === "plan" ? "orchestrate" : a.kind }), el("span", { text: a.model + (a.effort ? " · " + a.effort : "") }), el("span.muted.grow", { text: (a.steps != null ? a.steps + " steps · " : "") + (a.seconds != null ? Math.round(a.seconds) + "s" : "") }),
       el("span.muted", { text: clock(a.started) })),
     el("span.sum", { text: a.summary || (a.status === "running" ? "in progress" : "") }))))));
   d.replaceChildren(...out.filter(Boolean));
@@ -630,6 +646,8 @@ function drawHeader() {
   $("b-start").disabled = live || settled;
   $("b-start").textContent = r.status === "new" ? "Start" : "Resume";
   $("b-pause").disabled = !live; $("b-stop").disabled = !live;
+  $("b-delete").disabled = live;
+  $("b-delete").title = live ? "Stop the run before deleting it" : "Delete this run and everything recorded for it";
 }
 function drawLog(events) {
   const box = $("events"), steps = $("c-steps").checked;
@@ -659,7 +677,10 @@ async function loadRuns(pick) {
   const none = !runs.length;
   $("empty").hidden = !none;
   if (none) $("empty").replaceChildren(el("div", {}, el("p", { text: "No runs yet." }), el("button.primary", { text: "New run", onclick: () => $("b-new").click() })));
-  for (const id of ["b-start", "b-pause", "b-stop", "b-report"]) if (none) $(id).disabled = true;
+  for (const id of ["b-start", "b-pause", "b-stop", "b-report", "b-delete"]) if (none) $(id).disabled = true;
+  if (none) { S.rid = null; S.snap = null; $("runchip").textContent = $("stats").textContent = ""; $("runchip").className = "chip";
+    for (const id of ["nodes", "edges", "detail", "events"]) $(id).replaceChildren(); reconcile($("running"), []); }
+  else if (S.rid && !runs.some((r) => r.id === S.rid)) openRun(runs[0].id);  // the open run was deleted
 }
 function openRun(rid) {
   S.rid = rid; S.snap = null; S.sel = null; S.seq = 0; S.treeKey = ""; S.detailKey = ""; S.fitted = false; S.attempts = null;
@@ -698,6 +719,48 @@ setInterval(() => { if ((S.snap && S.snap.running.length) || Date.now() - (S.pol
 document.addEventListener("visibilitychange", poll);
 $("runs").onchange = () => openRun($("runs").value);
 
+/* ---------- team picker: orchestrator, sub-agents, thinking effort ---------- */
+function effortSelect(m, value) {
+  if (!m || !m.efforts.length) return el("span.muted", { text: m ? "effort not adjustable" : "" });
+  return el("select", { "aria-label": "Thinking effort for " + m.name }, el("option", { value: "", text: `effort: default (${m.default_effort || "model's own"})` }),
+    m.efforts.map((e) => el("option", { value: e, text: "effort: " + e, selected: e === value })));
+}
+function teamWidget(box, models, init) {
+  init = init || {};
+  const byName = Object.fromEntries(models.map((m) => [m.name, m]));
+  const orch = el("select", { "aria-label": "Orchestrator model" }, el("option", { value: "", text: "configured default" }),
+    models.map((m) => el("option", { value: m.name, text: `${m.name} (${m.model})`, selected: m.name === (init.orchestrator || {}).model })));
+  const orchEffort = el("span");
+  const paint = () => orchEffort.replaceChildren(effortSelect(byName[orch.value], (init.orchestrator || {}).effort));
+  orch.onchange = paint; paint();
+  const picked = Object.fromEntries((init.subagents || []).map((x) => [x.model, x]));
+  const subs = models.map((m) => {
+    const box2 = el("input", { type: "checkbox", value: m.name, checked: m.name in picked });
+    const eff = el("span", { hidden: !(m.name in picked) }, effortSelect(m, (picked[m.name] || {}).effort));
+    box2.onchange = () => (eff.hidden = !box2.checked);
+    return el("span.sub", {}, el("label.inline", { style: "margin:0" }, box2, m.name), eff);
+  });
+  box.replaceChildren(el("div.line", {}, el("span.who", { text: "Orchestrator" }), orch, orchEffort),
+    el("div.line", {}, el("span.who", { text: "Sub-agents" }), subs),
+    el("div.hint", { text: "Nothing chosen in a row keeps the configured default for it. Pick different models for the two rows so that plans and proofs are checked by a different mind." }));
+  box._read = () => {
+    const team = {};
+    if (orch.value) team.orchestrator = { model: orch.value, effort: (orchEffort.querySelector("select") || {}).value || null };
+    const chosen = subs.filter((n) => n.querySelector("input").checked)
+      .map((n) => ({ model: n.querySelector("input").value, effort: (n.querySelector("select") || {}).value || null }));
+    if (chosen.length) team.subagents = chosen;
+    return team;
+  };
+}
+function teamOf(g) {  // a goal's stored models/efforts, as a team
+  const m = g.models || {}, e = g.efforts || {}, team = {};
+  if ((m.planner || []).length) team.orchestrator = { model: m.planner[0], effort: (e.planner || {})[m.planner[0]] || null };
+  if ((m.prover || []).length) team.subagents = m.prover.map((n) => ({ model: n, effort: (e.worker || {})[n] || null }));
+  return team;
+}
+const teamText = (t) => (t.orchestrator ? `orchestrator ${t.orchestrator.model}${t.orchestrator.effort ? " (" + t.orchestrator.effort + ")" : ""}` : "orchestrator: default")
+  + "; " + (t.subagents ? "sub-agents " + t.subagents.map((x) => x.model + (x.effort ? " (" + x.effort + ")" : "")).join(", ") : "sub-agents: default");
+
 /* ---------- dialogs and commands ---------- */
 function ask(id, onOk) {
   const d = $(id), err = d.querySelector(".err");
@@ -716,16 +779,25 @@ async function command(body) {
   try { await api(`/runs/${S.rid}/command`, body); await poll(); }
   catch (e) { alert(e.message); }
 }
-$("b-new").onclick = () => ask("d-new", async () => {
-  const r = await api("/runs", { statement: $("n-statement").value, context: $("n-context").value, formal: $("n-formal").value,
-    difficulty: +$("n-difficulty").value, plan_first: $("n-plan").checked });
-  if ($("n-start").checked) await api(`/runs/${r.run}/start`, {});
-  $("n-statement").value = $("n-context").value = $("n-formal").value = "";
-  await loadRuns(r.run);
-});
+$("b-new").onclick = async () => {
+  try { teamWidget($("n-team"), await api("/models")); } catch (e) { return alert(e.message); }
+  ask("d-new", async () => {
+    const r = await api("/runs", { statement: $("n-statement").value, context: $("n-context").value, formal: $("n-formal").value,
+      difficulty: +$("n-difficulty").value, plan_first: $("n-plan").checked, team: $("n-team")._read() });
+    if ($("n-start").checked) await api(`/runs/${r.run}/start`, {});
+    $("n-statement").value = $("n-context").value = $("n-formal").value = "";
+    await loadRuns(r.run);
+  });
+};
 $("b-start").onclick = () => {
   $("s-jobs").value = S.snap.limits.max_jobs; $("s-minutes").value = S.snap.limits.max_minutes;
   ask("d-start", async () => { await api(`/runs/${S.rid}/start`, { max_jobs: +$("s-jobs").value, max_minutes: +$("s-minutes").value }); await poll(); });
+};
+$("b-delete").onclick = async () => {
+  const r = S.snap.run;
+  if (!confirm(`Delete this run?\n\n“${short(r.statement, 140)}”\n\nIts goal tree, proofs, tasks and log (${r.jobs} tasks) are removed for good.`)) return;
+  try { await api(`/runs/${r.id}/delete`, {}); S.rid = null; history.replaceState(null, "", location.pathname); await loadRuns(); }
+  catch (e) { alert(e.message); }
 };
 $("b-pause").onclick = () => command({ op: "pause" });
 $("b-stop").onclick = () => confirm("Stop now? Tasks in flight are abandoned; the run can be resumed.") && command({ op: "stop" });
@@ -735,14 +807,8 @@ function askHint(g) {
 }
 function askSettings(g) {
   $("g-difficulty").value = g.difficulty;
-  const roles = ["prover", "planner", "verifier"];
-  $("g-models").replaceChildren(...roles.map((r) => el("div", {}, el("span", { style: "display:inline-block;width:6em", text: r }),
-    S.snap.models.map((m) => el("label.inline", {}, el("input", { type: "checkbox", "data-role": r, value: m, checked: ((g.models || {})[r] || []).includes(m) }), m)))));
-  ask("d-set", () => {
-    const models = {};
-    for (const r of roles) models[r] = [...document.querySelectorAll(`#g-models input[data-role="${r}"]:checked`)].map((i) => i.value);
-    return api(`/runs/${S.rid}/command`, { op: "set", goal: g.id, difficulty: +$("g-difficulty").value, models }).then(poll);
-  });
+  teamWidget($("g-team"), S.snap.models, teamOf(g));
+  ask("d-set", () => api(`/runs/${S.rid}/command`, { op: "set", goal: g.id, difficulty: +$("g-difficulty").value, team: $("g-team")._read() }).then(poll));
 }
 function subRow() {
   return el("div.sub", {}, el("textarea", { rows: 2, placeholder: "Full, self-contained statement of the lemma", "aria-label": "Subgoal statement" }),
@@ -849,6 +915,7 @@ async function liveView(aid, first) {
 }
 $("d-view").addEventListener("close", () => clearInterval(S.liveTimer));
 
+if (location.hash === "#new") { history.replaceState(null, "", location.pathname); setTimeout(() => $("b-new").click(), 300); }  // link straight to the new-run form
 loadRuns().catch((e) => { $("banner").hidden = false; $("banner").textContent = e.message; });
 </script>
 </body>

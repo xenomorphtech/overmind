@@ -24,7 +24,8 @@ def scripted(name: str, policy, seen: list):
     lock = threading.Lock()
 
     def fn(system, messages, tools):
-        role = next(r for r in ("PROVER", "REFEREE", "STRATEGIST") if f"ROLE: {r}" in system)
+        role = next(r for r in ("PROVER", "REFEREE", "ORCHESTRATOR", "EXPLORER") if f"ROLE: {r}" in system)
+        role = "STRATEGIST" if role == "ORCHESTRATOR" else role
         if len(messages) == 1:
             return Reply(tool_calls=[ToolCall("c0", "shell", {"command": LOOK})])
         view = messages[2]["output"]
@@ -51,7 +52,7 @@ def reject(severity):
 
 
 def plan(*strategies):
-    return {"submit": {"strategies": [
+    return {"submit": {"analysis": "the crux", "decision": "decompose", "strategies": [
         {"title": title, "outline": "split", "glue": f"Combine the lemmas ({title}).", "confidence": conf,
          "subgoals": [{"statement": s, "difficulty": 2, "uses": uses} for s, uses in subs]}
         for title, conf, subs in strategies]}}
@@ -71,9 +72,9 @@ class OrchestratorTest(unittest.TestCase):
         data = copy.deepcopy(DEFAULTS)
         data["models"] = {"m1": {}, "m2": {}}
         data["roles"] = {r: ["m1", "m2"] for r in ("prover", "planner", "verifier")}
-        data["search"].update({"max_direct_attempts": 1, "planners": 1, **search})
-        brains = {n: scripted(n, policy, self.seen) for n in ("m1", "m2")}
-        return Overmind(Config(self.home, data), brains, echo=self.log.append)
+        data["search"].update({"max_direct_attempts": 1, "planners": 1, "orchestrate_first": False, **search})
+        self.brains = {n: scripted(n, policy, self.seen) for n in ("m1", "m2")}
+        return Overmind(Config(self.home, data), self.brains, echo=self.log.append)
 
     def test_direct_proof_is_refereed_by_another_model(self):
         om = self.make(lambda role, view: proved() if role == "PROVER" else ACCEPT)
@@ -288,6 +289,71 @@ class OrchestratorTest(unittest.TestCase):
         t.join()
         self.assertEqual(result, ["paused"])
         self.assertIsNotNone(om.tree(rid).root["candidate"])  # the task in flight was allowed to finish
+
+    def test_orchestrator_explores_then_splits_using_the_findings(self):
+        def policy(role, view):
+            if role == "STRATEGIST":
+                if "learned.md" not in view:  # first call: nothing known yet
+                    return {"submit": {"analysis": "need data", "decision": "explore", "explorations": [
+                        {"kind": "ideation", "question": "PROPOSE THREE APPROACHES"},
+                        {"kind": "computation", "question": "TABULATE SMALL CASES"},
+                        {"kind": "computation", "question": "tabulate   small cases"}]}}  # a duplicate
+                return plan(("informed split", 0.9, [("LEMMA FROM FINDINGS", [])]))
+            if role == "EXPLORER":
+                return {"files": {"findings.md": "PATTERN: f(n) = n^2"}, "submit": {"summary": "found a pattern"}}
+            if role == "REFEREE":
+                return ACCEPT
+            return proved()
+
+        om = self.make(policy, orchestrate_first=True)
+        rid = om.new_run("ROOT CLAIM")
+        self.assertEqual(om.run(rid), "proved")
+        kinds = [a["kind"] for a in sorted(om.attempts.find({"run": rid}), key=lambda a: a["started"])]
+        self.assertEqual(kinds[:4], ["plan", "explore", "explore", "plan"])  # orchestrated before any proof attempt
+        root = om.tree(rid).root
+        self.assertEqual([x["status"] for x in root["explorations"]], ["done", "done"])  # the duplicate was dropped
+        self.assertEqual(len({x["model"] for x in root["explorations"]}), 2)  # spread over different sub-agents
+        self.assertEqual((root["explore_rounds"], root["expansions"]), (1, 1))
+        self.assertEqual([n["kind"] for n in root["notes"]], ["finding", "finding"])
+        explorer = next(v for _, role, v in self.seen if role == "EXPLORER")
+        self.assertIn("Your assignment", explorer)
+        self.assertIn("ROOT CLAIM", explorer)
+        self.assertEqual(root["proof"]["via"], "strategy")
+
+    def test_orchestrator_may_hand_an_easy_goal_to_one_worker(self):
+        def policy(role, view):
+            if role == "STRATEGIST":
+                return {"submit": {"analysis": "routine", "decision": "direct"}}
+            return proved() if role == "PROVER" else ACCEPT
+
+        om = self.make(policy, orchestrate_first=True)
+        rid = om.new_run("ROOT CLAIM", difficulty=8)
+        self.assertEqual(om.run(rid), "proved")
+        root = om.tree(rid).root
+        self.assertTrue(root["direct_ok"])
+        self.assertEqual(root["proof"]["via"], "direct")
+
+    def test_chosen_team_and_efforts_are_respected_and_inherited(self):
+        def policy(role, view):
+            if role == "STRATEGIST":
+                return plan(("split", 0.9, [("TEAM LEMMA", [])]))
+            return proved() if role == "PROVER" else ACCEPT
+
+        om = self.make(policy, orchestrate_first=True)
+        with self.assertRaises(ValueError):
+            om.new_run("X", team={"orchestrator": {"model": "m2", "effort": "ludicrous"}})
+        with self.assertRaises(ValueError):
+            om.new_run("X", team={"subagents": [{"model": "nope"}]})
+        rid = om.new_run("ROOT CLAIM", team={"orchestrator": {"model": "m2", "effort": "high"},
+                                             "subagents": [{"model": "m1", "effort": "low"}]})
+        self.assertEqual(om.run(rid), "proved")
+        attempts = om.attempts.find({"run": rid})
+        self.assertEqual({(a["kind"], a["model"], a["effort"]) for a in attempts},
+                         {("plan", "m2", "high"), ("glue", "m1", "low"), ("prove", "m1", "low"), ("verify", "m1", "low")})
+        self.assertEqual(set(self.brains["m2"].seen_efforts), {"high"})  # the effort reached the model call
+        self.assertEqual(set(self.brains["m1"].seen_efforts), {"low"})
+        lemma = next(g for g in om.tree(rid).goals.values() if g["statement"] == "TEAM LEMMA")
+        self.assertEqual(lemma["models"]["prover"], ["m1"])  # subgoals inherit the team
 
     def test_shared_subgoal_is_proved_once(self):
         def policy(role, view):

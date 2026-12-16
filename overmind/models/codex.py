@@ -22,7 +22,8 @@ class Codex(Brain):
     def __init__(self, name: str, cfg: dict):
         self.name = name
         self.model = cfg["model"]
-        self.effort = cfg.get("reasoning_effort", "high")
+        self.efforts = list(cfg.get("efforts", ["low", "medium", "high", "xhigh", "max"]))
+        self.effort = self.default_effort = cfg.get("reasoning_effort", "high")
         self.auth_file = Path(cfg.get("auth_file", "~/.codex/auth.json")).expanduser()
         self.url = cfg.get("url", URL)
         self.timeout = cfg.get("idle_timeout", 300)  # max seconds of silence mid-stream
@@ -43,7 +44,7 @@ class Codex(Brain):
             "Accept": "text/event-stream",
         }
 
-    def complete(self, system, messages, tools, on_progress=None):
+    def complete(self, system, messages, tools, on_progress=None, effort=None):
         items = []
         for m in messages:
             if m["role"] == "user":
@@ -71,7 +72,7 @@ class Codex(Brain):
             "store": False,
             "stream": True,
             "include": ["reasoning.encrypted_content"],
-            "reasoning": {"effort": self.effort, "summary": "auto"},
+            "reasoning": {"effort": effort if effort in self.efforts else self.effort, "summary": "auto"},
         }
         last = None
         for attempt in range(3):  # a stream that stalls or breaks is retried from scratch

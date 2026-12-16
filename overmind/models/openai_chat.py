@@ -16,6 +16,11 @@ class OpenAIChat(Brain):
         self.model = cfg["model"]
         self.cfg = cfg
         self.extra = dict(cfg.get("extra_body", {}))
+        # Effort is adjustable only if the config says how: `efforts` lists the levels
+        # and `effort_param` names the request field that carries one.
+        self.effort_param = cfg.get("effort_param")
+        self.efforts = list(cfg.get("efforts", [])) if self.effort_param else []
+        self.default_effort = cfg.get("default_effort")
         self.idle_timeout = cfg.get("idle_timeout", 120)  # max seconds of silence mid-stream
         self.call_timeout = cfg.get("call_timeout", 600)  # max seconds for one completion
 
@@ -36,7 +41,7 @@ class OpenAIChat(Brain):
                 return val
         raise ModelError(f"model {self.name}: {var} is not set in the environment or {env_file}")
 
-    def complete(self, system, messages, tools, on_progress=None):
+    def complete(self, system, messages, tools, on_progress=None, effort=None):
         wire = [{"role": "system", "content": system}]
         for m in messages:
             if m["role"] == "user":
@@ -53,6 +58,9 @@ class OpenAIChat(Brain):
             else:
                 wire.append({"role": "tool", "tool_call_id": m["call_id"], "content": m["output"]})
         body = {"model": self.model, "messages": wire, "stream": True, **self.extra}
+        level = effort if effort in self.efforts else self.default_effort
+        if self.effort_param and level:
+            body[self.effort_param] = level
         if tools:
             body["tools"] = [{"type": "function", "function": t} for t in tools]
         url = self._setting("base_url").rstrip("/") + "/chat/completions"

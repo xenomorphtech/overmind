@@ -37,7 +37,7 @@ def statement_key(statement: str, assumptions: list[str], formal: str | None) ->
 
 @dataclass
 class Action:
-    kind: str  # "prove" | "verify" | "plan" | "glue"
+    kind: str  # "prove" | "verify" | "plan" (orchestrate) | "explore" | "glue"
     goal: str
     strategy: str | None = None
 
@@ -68,7 +68,7 @@ class Tree:
 
     def add_goal(self, statement: str, context: str = "", formal: str | None = None,
                  assumptions: list[str] | None = None, depth: int = 0, difficulty: int = 5,
-                 models: dict | None = None) -> tuple[dict, bool]:
+                 models: dict | None = None, efforts: dict | None = None) -> tuple[dict, bool]:
         """Return (goal, created).  An existing goal with the same statement is reused."""
         assumptions = list(assumptions or [])
         key = statement_key(statement, assumptions, formal)
@@ -86,7 +86,9 @@ class Tree:
             "depth": depth, "difficulty": max(1, min(10, int(difficulty))), "status": OPEN,
             "parents": [], "strategies": [], "direct_attempts": 0, "expansions": 0,
             "candidate": None, "repairable": False, "last_proof": None, "notes": [],
-            "proof": None, "refutation": None, "models": models or {},
+            "proof": None, "refutation": None, "models": models or {}, "efforts": efforts or {},
+            # Orchestration: exploration subtasks ordered for this goal, and the verdict "one worker can do it".
+            "explorations": [], "explore_rounds": 0, "direct_ok": False,
         }
         self.goals[gid] = g
         self.save(g)
@@ -122,7 +124,7 @@ class Tree:
         for sg, assumptions in specs:
             ctx = "\n\n".join(c for c in (goal["context"], sg.get("context", "")) if c)
             child, _ = self.add_goal(sg["statement"], ctx, None, assumptions, goal["depth"] + 1,
-                                     sg.get("difficulty", 5), goal["models"])
+                                     sg.get("difficulty", 5), goal["models"], goal.get("efforts"))
             if child["id"] in forbidden:
                 return "circular: a subgoal is an ancestor of the goal"
             ids.append(child["id"])
@@ -187,18 +189,41 @@ class Tree:
 
     # -- search policy -----------------------------------------------------
     def can_direct(self, g: dict) -> bool:
-        return g["direct_attempts"] < self.limits["max_direct_attempts"]
+        if g["direct_attempts"] >= self.limits["max_direct_attempts"]:
+            return False
+        # Once the orchestrator has split a goal, no blind attempt at the whole of it
+        # competes with the split; that returns as a fallback if every strategy dies.
+        if (self.limits.get("orchestrate_first") and not g.get("direct_ok") and not g["repairable"]
+                and any(self.strats[s]["status"] == OPEN for s in g["strategies"])):
+            return False
+        return True
+
+    @staticmethod
+    def pending_explorations(g: dict) -> list[dict]:
+        return [x for x in g.get("explorations") or [] if x["status"] == "pending"]
 
     def can_expand(self, g: dict) -> bool:
         return (g["depth"] < self.limits["max_depth"] and g["expansions"] < self.limits["max_expansions"]
+                and not self.pending_explorations(g)
                 and not any(self.strats[s]["status"] == OPEN for s in g["strategies"]))
+
+    def can_explore(self, g: dict) -> bool:
+        """May the orchestrator still order exploration subtasks for this goal?"""
+        return g.get("explore_rounds", 0) < self.limits.get("max_explore_rounds", 0)
 
     def direct_cost(self, g: dict) -> int:
         if g["repairable"]:  # last proof was rejected only for fixable gaps: cheap to finish
             return 1
+        if g.get("direct_ok") and not g["direct_attempts"]:  # the orchestrator judged it a one-worker job
+            return 1
         return g["difficulty"] * (1 + g["direct_attempts"])
 
     def expand_cost(self, g: dict) -> int:
+        # Orchestrate first: a non-trivial goal goes to the orchestrator (who may split
+        # it, order explorations, or hand it to one worker) before any blind attempt.
+        if (self.limits.get("orchestrate_first") and not g["expansions"] and not g.get("direct_ok")
+                and (g["depth"] == 0 or g["difficulty"] >= 4)):
+            return max(1, g["difficulty"] - 1)
         return g["difficulty"] + 2 + 4 * g["expansions"]
 
     def evaluate(self, busy: set[str] = frozenset()) -> list[tuple[str, dict]]:
@@ -238,7 +263,7 @@ class Tree:
                     g["proof"] = {"via": "strategy", "strategy": done}
                 else:
                     opts = [p for p in strat_pns if p < INF]
-                    if g["candidate"]:
+                    if g["candidate"] or self.pending_explorations(g):
                         opts.append(1)
                     elif self.can_direct(g):
                         opts.append(self.direct_cost(g))
@@ -284,6 +309,8 @@ class Tree:
             if gid not in busy:
                 if g["candidate"]:
                     opts.append((0, 0, 0, "verify"))
+                elif self.pending_explorations(g):
+                    opts.append((0, 0, 0, "explore"))
                 else:
                     own = []
                     if self.can_direct(g):

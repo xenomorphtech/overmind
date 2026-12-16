@@ -75,12 +75,33 @@ The scheduler descends from the root along the cheapest options and hands out up
 
 Budgets (`max_jobs`, `max_minutes`) pause a run; `overmind resume` continues it.
 
+### Orchestrate first
+
+With `orchestrate_first` (the default), the root and every goal of difficulty 4 or
+more goes to the **orchestrator** before any proof attempt. The orchestrator is a
+model in the planner role, told that its default is to split. It returns one decision:
+
+- **decompose**: strategies, as above.
+- **explore**: up to `max_explorations` subtasks (ideation, computation,
+  counterexample search, lemma test), each a specific question. They run in
+  parallel on different sub-agent models; each writes `findings.md`, which is stored
+  as an unrefereed *finding* note on the goal. The orchestrator is then called again
+  with the findings. A round that only explores does not use up a planning round;
+  there are at most `max_explore_rounds` of them per goal.
+- **direct**: the goal is routine; one worker gets it.
+
+Once a goal has an open strategy, no blind attempt at the whole goal competes with
+it; that returns as a fallback only if every strategy dies. Findings are leads, not
+facts: nothing a sub-agent explores counts towards a proof until a prover proves it
+and referees accept it.
+
 ## 4. Roles and what each may see
 
 | Task | Role | Sees in `/work` | Returns |
 |---|---|---|---|
 | prove | prover | `GOAL.md`; on retries, the rejected proof and the referees' objections for *this* goal | `proof.md`, or `counterexample.md`, or "stuck" with insights |
-| plan | planner | `GOAL.md`; insights, objections and dead strategies for this goal | up to `max_strategies` strategies |
+| plan | planner (the orchestrator) | `GOAL.md`; hints, findings, insights, objections and dead strategies for this goal | a decision: strategies, exploration subtasks, or "direct" |
+| explore | explorer | `GOAL.md` with one assigned question; hints and earlier findings | `findings.md` |
 | verify | verifier | `GOAL.md`, the candidate `proof.md` / `counterexample.md`, the author's `artifacts/` | accept / reject with located issues |
 | glue | verifier | `GOAL.md` with the subgoals listed as assumptions, the glue as `proof.md` | accept / reject |
 
@@ -90,6 +111,10 @@ Guarding against groupthink is done by construction, not by instruction:
   goal's sequence number and its attempt count, so sibling goals go to different
   models and a retry goes to a different model than the failure. A run or goal can
   restrict rosters (`--models prover=codex`).
+- **A chosen team.** A run (or any goal) can name its orchestrator and its
+  sub-agent models, each with a thinking effort where the model takes one. The
+  orchestrator fills the planner role; sub-agents fill prover, verifier and explorer.
+  Subgoals inherit the team.
 - **Authors do not referee themselves.** Referees are drawn from models other than
   the author first. With `verifiers = 2` and two models configured, the second
   referee is necessarily the author's model in a fresh context; configure three

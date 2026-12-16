@@ -14,14 +14,17 @@ DEFAULTS: dict = {
     # Which models may play each role, in preference order.  The scheduler rotates
     # through the list per goal and per attempt, and never lets a model review its
     # own work while another model is available.
-    "roles": {"planner": [], "prover": [], "verifier": []},
+    "roles": {"planner": [], "prover": [], "verifier": [], "explorer": []},
     "toolchains": {},
     "search": {
         "workers": 4,  # concurrent jailed tasks
         "max_depth": 3,  # decomposition depth below the root
         "max_direct_attempts": 3,  # prove / repair attempts per goal
         "max_expansions": 2,  # planning rounds per goal
-        "planners": 2,  # independent planners per planning round
+        "orchestrate_first": True,  # non-trivial goals go to the orchestrator before any blind proof attempt
+        "max_explore_rounds": 2,  # rounds of exploration subtasks the orchestrator may order per goal
+        "max_explorations": 4,  # exploration subtasks per round
+        "planners": 2,  # independent orchestrators per planning round (when several are allowed)
         "max_strategies": 4,  # strategies kept per planning round
         "verifiers": 2,  # independent referees per proof; all must accept
         "max_jobs": 80,  # budget: model tasks per run invocation
@@ -91,7 +94,7 @@ class Config:
                 if n not in self.data["models"]:
                     raise ValueError(f"roles.{role} names unknown model {n!r}")
         # Roles left empty default to every configured model.
-        for role in ("planner", "prover", "verifier"):
+        for role in ("planner", "prover", "verifier", "explorer"):
             if not self.data["roles"].get(role):
                 self.data["roles"][role] = list(self.data["models"])
 

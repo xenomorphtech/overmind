@@ -74,6 +74,26 @@ started from the CLI appear in the UI and can be steered from it too. The server
 listens on localhost only and every API call needs a per-process token, since the
 page can start model work. Mathematics is shown as plain text (no LaTeX rendering).
 
+## Orchestrator, sub-agents and effort
+
+Each run has a team. The **orchestrator** model directs it: for every non-trivial
+goal it decides to *decompose* it into subgoals, to *explore* first (it orders
+ideation, computation, counterexample-search or lemma-test subtasks, run in parallel
+by sub-agents, and is called again with their findings), or to hand it *direct* to
+one worker. Its instructions favour splitting. **Sub-agents** are the models its
+subtasks go to: they prove, referee and explore.
+
+Choose the team when creating a run, in the UI's New run dialog or on the CLI:
+
+```sh
+python3 -m overmind run "..." --orchestrator codex:high --subagents glm,codex:medium
+```
+
+`MODEL:EFFORT` sets the thinking effort for models that accept one (`overmind doctor`
+lists the levels; Codex takes low/medium/high/xhigh/max, GLM's is not adjustable).
+Subgoals inherit the team; a goal's Settings dialog changes it from that goal down.
+Anything left unchosen falls back to `[roles]` in the config.
+
 Useful `run` options: `--plan-first` (decompose the root immediately),
 `--models prover=codex` (restrict a role for this run), `--max-jobs`,
 `--max-minutes`, `--difficulty`.
@@ -93,7 +113,9 @@ setting. The ones that shape a run:
 | `search.max_depth` | 3 | decomposition depth below the root |
 | `search.max_direct_attempts` | 3 | prove/repair attempts per goal |
 | `search.max_expansions` | 2 | planning rounds per goal |
-| `search.planners` | 2 | independent planners per round |
+| `search.orchestrate_first` | true | non-trivial goals go to the orchestrator before any proof attempt |
+| `search.max_explore_rounds` / `max_explorations` | 2 / 4 | exploration rounds per goal, subtasks per round |
+| `search.planners` | 2 | independent orchestrators per round, when several are allowed |
 | `search.verifiers` | 2 | referees per proof; all must accept |
 | `search.require_formal` | false | goals with a Lean statement need a Lean proof |
 | `search.max_jobs` / `max_minutes` | 80 / 180 | budget per `run` or `resume` |

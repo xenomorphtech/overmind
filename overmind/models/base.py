@@ -46,9 +46,13 @@ class Brain:
     """One configured model.  Stateless: the full conversation is passed every call."""
 
     name: str = "?"
+    efforts: list[str] = []  # thinking-effort levels this model accepts; empty = not adjustable
+    default_effort: str | None = None
 
-    def complete(self, system: str, messages: list[dict], tools: list[dict], on_progress=None) -> Reply:
+    def complete(self, system: str, messages: list[dict], tools: list[dict], on_progress=None,
+                 effort: str | None = None) -> Reply:
         """`tools` is a list of {"name", "description", "parameters": JSON schema}.
+        `effort` is one of `self.efforts`; anything else means the default.
         `on_progress(kind, text)` receives text as it streams: kind is "reasoning",
         "text" or "tool" (tool-call arguments), or "reset" when a stream restarts."""
         raise NotImplementedError

@@ -106,6 +106,7 @@ def run_agent(
     max_shell_timeout: int = 900,
     task_timeout: float = 2400,
     on_event=None,
+    effort: str | None = None,
 ) -> AgentResult:
     """Drive `brain` until it calls submit() with a valid result.
 
@@ -144,7 +145,7 @@ def run_agent(
         out.steps += 1
         try:
             emit("turn", out.steps)
-            reply = brain.complete(system, messages, tools, lambda kind, text: emit("stream", kind, text))
+            reply = brain.complete(system, messages, tools, lambda kind, text: emit("stream", kind, text), effort)
         except ModelError as e:
             out.error = f"model error: {e}"
             break

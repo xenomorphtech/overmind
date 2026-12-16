@@ -95,8 +95,14 @@ class App:
         events = [{"seq": s, "ts": t, "kind": k, "msg": json.loads(b).get("msg", k)} for s, t, k, b in rows]
         run["driving"] = driving
         return {"now": time.time(), "run": run, "root": tree.root["id"], "goals": goals, "strategies": list(tree.strats.values()),
-                "running": running, "events": events, "models": list(om.brains), "limits": om.cfg.search,
+                "running": running, "events": events, "models": self.models(), "limits": om.cfg.search,
                 "roles": om.cfg["roles"]}
+
+    def models(self) -> list[dict]:
+        """Configured models, with the thinking-effort levels each accepts (if any)."""
+        cfg = self.om.cfg["models"]
+        return [{"name": n, "model": cfg.get(n, {}).get("model", n), "efforts": list(b.efforts),
+                 "default_effort": b.default_effort} for n, b in self.om.brains.items()]
 
     def attempts(self, rid: str, node: str) -> list[dict]:
         tree = Tree(self.om.db, rid, self.om.cfg.search, readonly=True)
@@ -104,7 +110,7 @@ class App:
         out = []
         for n in nodes:
             out += self.om.attempts.find({"run": rid, "node": n})
-        keep = ("id", "kind", "node", "model", "status", "started", "steps", "seconds", "usage", "error")
+        keep = ("id", "kind", "node", "model", "effort", "status", "started", "steps", "seconds", "usage", "error")
         brief = lambda a: {**{k: a.get(k) for k in keep}, "summary": brief_attempt(a)}
         return sorted((brief(a) for a in out), key=lambda a: a["started"])
 
@@ -112,7 +118,7 @@ class App:
         a = self.om.attempts.get(aid)
         if not a:
             raise ApiError(404, f"no such attempt: {aid}")
-        out = {k: a.get(k) for k in ("id", "kind", "node", "model", "status", "started", "steps", "seconds",
+        out = {k: a.get(k) for k in ("id", "kind", "node", "model", "effort", "status", "started", "steps", "seconds",
                                      "usage", "error", "result", "lean_ok", "lean_log")}
         out["transcript"] = []
         out["live"] = None
@@ -151,8 +157,18 @@ class App:
         if not statement:
             raise ApiError(400, "a statement is required")
         rid = self.om.new_run(statement, str(body.get("context", "")), (body.get("formal") or "").strip() or None,
-                              None, int(body.get("difficulty") or 6), bool(body.get("plan_first")))
+                              None, int(body.get("difficulty") or 6), bool(body.get("plan_first")), body.get("team"))
         return {"run": rid}
+
+    def delete(self, rid: str) -> dict:
+        try:
+            self.om.delete_run(rid)
+        except KeyError as e:
+            raise ApiError(404, str(e)) from None
+        except RuntimeError as e:
+            raise ApiError(409, str(e)) from None
+        self.drivers.pop(rid, None)
+        return {"deleted": rid}
 
     def start(self, rid: str, body: dict) -> dict:
         if not self.om.runs.get(rid):
@@ -203,7 +219,12 @@ def brief_attempt(a: dict) -> str:
         return f"{res['outcome']}: {res.get('summary', '')}"[:300]
     if "verdict" in res:
         return f"{res['verdict']}: {res.get('summary', '')}"[:300]
-    return f"{len(res.get('strategies', []))} strategies proposed"
+    if "decision" in res:
+        n = len(res.get("strategies") or []) if res["decision"] == "decompose" else len(res.get("explorations") or [])
+        what = {"decompose": f"split into {n} strateg{'y' if n == 1 else 'ies'}", "explore": f"ordered {n} exploration(s)",
+                "direct": "handed to one worker"}[res["decision"]]
+        return f"{what}: {res.get('analysis', '')}"[:300]
+    return f"findings: {res.get('summary', '')}"[:300]
 
 
 def make_handler(app: App, allowed_hosts: set[str], auth: Auth | None = None, behind_proxy: bool = False):
@@ -304,6 +325,8 @@ def make_handler(app: App, allowed_hosts: set[str], auth: Auth | None = None, be
                 match route:
                     case ("GET", "runs"):
                         out = app.runs()
+                    case ("GET", "models"):
+                        out = app.models()
                     case ("GET", "runs", rid):
                         out = app.snapshot(rid, int(q.get("after", 0)))
                     case ("GET", "runs", rid, "report"):
@@ -316,6 +339,8 @@ def make_handler(app: App, allowed_hosts: set[str], auth: Auth | None = None, be
                         out = {"text": app.attempt_file(aid, q.get("path", ""), q.get("which", "left"))}
                     case ("POST", "runs"):
                         out = app.new_run(body)
+                    case ("POST", "runs", rid, "delete"):
+                        out = app.delete(rid)
                     case ("POST", "runs", rid, "start"):
                         out = app.start(rid, body)
                     case ("POST", "runs", rid, "command"):

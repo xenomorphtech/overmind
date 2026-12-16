@@ -1,8 +1,9 @@
 """Roles: what each kind of worker is told, what it may see, what it must return.
 
-Three roles, four task kinds:
+Four roles, five task kinds:
   prover    prove      settle one goal directly: proof, counterexample, or "stuck"
-  planner   plan       propose decompositions of a goal into easier subgoals
+  planner   plan       the orchestrator: split a goal into subgoals, order explorations, or delegate it whole
+  explorer  explore    a sub-agent on one ideation / experiment question; reports findings, proves nothing
   verifier  verify     referee a candidate proof or counterexample
             glue       referee a strategy's argument that its subgoals imply the goal
 
@@ -41,8 +42,8 @@ ROLE: PROVER. Settle the goal in GOAL.md. First decide whether you believe it: t
 3. outcome "stuck": you could not settle it. In `insights` record what is worth keeping: approaches tried and
    exactly where each breaks, partial results you fully proved, and how the goal might be split into lemmas.
 
-If notes/ exists it holds material about this same goal: hints from the project lead (weigh them
-seriously, but verify them), a rejected proof and the referees' objections. Repair that proof if its idea
+If notes/ exists it holds material about this same goal: hints from the project lead and findings from
+exploratory sub-agents (weigh both seriously, but verify them: findings are unrefereed), a rejected proof and the referees' objections. Repair that proof if its idea
 is sound; otherwise take a different route.
 Put supporting scripts in /work/artifacts/ so referees can rerun them.
 {formal}"""
@@ -73,25 +74,60 @@ Verdict:
 For each issue say where it is and why, precisely enough for the author to act on it.
 """
 
-PLANNER = COMMON + """
-ROLE: STRATEGIST. The goal in GOAL.md resisted a direct proof (notes/, if present, records what was learned,
-including strategies that already failed: do not repeat them). Propose up to {k} genuinely different
-strategies for proving it. Think like a planner: work backwards from the goal, look for the crux, consider
-generalising, specialising, strengthening the induction hypothesis, introducing an auxiliary object,
-or reducing to a known theorem.
+ORCHESTRATOR = COMMON + """
+ROLE: ORCHESTRATOR. You direct the attack on the goal in GOAL.md. You do not prove it yourself: you decide how
+the work is divided among sub-agents (other models, each alone in its own sandbox) and you are called again
+when their results are in. notes/, if present, holds what is known so far: findings from explorations you
+ordered, failed proof attempts with referees' objections, and strategies that already died (do not repeat them).
 
-Each strategy consists of
-- subgoals: 1 to 5 lemmas. Each is handed to a separate worker who sees ONLY that statement, its `context`,
-  and the statements of the earlier subgoals you list in `uses` (1-based positions). So each statement must
-  be precise and self-contained: define every object, state every quantifier and hypothesis.
-- glue: a complete rigorous proof of the goal assuming the subgoals. It is refereed before anyone works on
-  the subgoals, so a sketch will be rejected.
+Your default is to SPLIT. A hard goal handed whole to one worker is usually wasted effort; the same goal cut
+into the right pieces is often routine. Choose one decision:
 
-Requirements:
+{explore}"decompose" - commit to up to {k} genuinely different strategies. Each is
+  - subgoals: 1 to 5 lemmas. Each goes to a separate sub-agent who sees ONLY that statement, its `context`,
+    and the statements of the earlier subgoals you list in `uses` (1-based positions). So each statement must
+    be precise and self-contained: define every object, state every quantifier and hypothesis.
+  - glue: a complete rigorous proof of the goal assuming the subgoals. It is refereed before anyone works on
+    the subgoals, so a sketch will be rejected.
+  Work backwards from the goal and find the crux. Consider generalising, specialising, strengthening an
+  induction hypothesis, introducing an auxiliary object, or reducing to a known theorem. Offer strategies of
+  different kinds, so that one failing says little about the others.
+
+"direct" - only if the goal is routine enough that one competent worker will finish it in a single sitting.
+  Say why in `analysis`.
+
+Requirements for a decomposition:
 - Every subgoal must be TRUE. Test each one in the sandbox on small cases before proposing it.
 - Every subgoal must be strictly easier than the goal, and none may restate it.
 - Put the difficulty where it belongs: the glue should be routine and the subgoals should carry the content.
 - Rate each subgoal's difficulty 1 (routine) to 10 (research-level) and your confidence in the strategy.
+"""
+
+ORCHESTRATOR_EXPLORE = """"explore" - you do not yet know enough to commit to a decomposition. Order up to {n} exploration subtasks,
+  run in parallel by independent sub-agents; their findings come back to you in notes/ and you decide again.
+  Use this freely for ideation and evidence, for example:
+    ideation             "Propose five substantially different proof approaches; for each, the key lemma it
+                          needs and the most likely point of failure."
+    computation          "Tabulate f(n) for n up to 200 and look for a closed form or recurrence."
+    counterexample_search "Search exhaustively for a counterexample among graphs with at most 8 vertices."
+    lemma_test           "Is it true that ...? Test it, and report the smallest failure or the pattern."
+  Make each question specific and self-contained, and make the questions DIFFERENT from each other: several
+  sub-agents asked the same thing is waste, several asked complementary things is the point.
+
+"""
+
+EXPLORER = COMMON + """
+ROLE: EXPLORER. You are a sub-agent on an exploration subtask. GOAL.md states the goal the project is working
+towards and, under "Your assignment", the one question you are to investigate. You are NOT asked to prove
+the goal. Investigate the question and report what you find; the orchestrator will use it to plan.
+
+Write your report to /work/findings.md. Make it useful to someone deciding how to split the proof:
+- Lead with the answer or the most important finding.
+- Give the evidence: data, tables, the scripts that produced them (keep scripts in /work/artifacts/).
+- State any conjecture or candidate lemma PRECISELY, and say how far you tested it.
+- Label every claim as one of: proved (with the argument), tested (say on what range), or speculative.
+- Record dead ends and why they fail; that saves others from repeating them.
+For an ideation assignment, favour breadth and distinctness over polish.
 """
 
 # ---------------------------------------------------------------- schemas
@@ -128,13 +164,40 @@ VERIFY_SCHEMA = {
 }
 
 
-def plan_schema(k: int) -> dict:
+EXPLORE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "summary": {"type": "string", "minLength": 1, "description": "the answer or main finding, in a few sentences"},
+        "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+    },
+    "required": ["summary"],
+}
+
+EXPLORATION_KINDS = ["ideation", "computation", "counterexample_search", "lemma_test", "other"]
+
+
+def plan_schema(k: int, explorations: int = 0) -> dict:
+    """What an orchestrator submits.  `explorations` = how many exploration
+    subtasks it may order (0 removes the "explore" decision)."""
+    decisions = (["explore"] if explorations else []) + ["decompose", "direct"]
     return {
         "type": "object",
         "properties": {
-            "analysis": {"type": "string", "description": "what makes the goal hard; the crux"},
+            "analysis": {"type": "string", "minLength": 1, "description": "what makes the goal hard; the crux; why this decision"},
+            "decision": {"type": "string", "enum": decisions},
+            "explorations": {
+                "type": "array", "maxItems": max(explorations, 0),
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "kind": {"type": "string", "enum": EXPLORATION_KINDS},
+                        "question": {"type": "string", "minLength": 1},
+                    },
+                    "required": ["kind", "question"],
+                },
+            },
             "strategies": {
-                "type": "array", "minItems": 1, "maxItems": k,
+                "type": "array", "maxItems": k,
                 "items": {
                     "type": "object",
                     "properties": {
@@ -160,8 +223,20 @@ def plan_schema(k: int) -> dict:
                 },
             },
         },
-        "required": ["strategies"],
+        "required": ["analysis", "decision"],
     }
+
+
+def plan_check(result: dict, jail) -> str | None:
+    if result["decision"] == "decompose" and not result.get("strategies"):
+        return "decision is 'decompose' but `strategies` is empty."
+    if result["decision"] == "explore" and not result.get("explorations"):
+        return "decision is 'explore' but `explorations` is empty."
+    return None
+
+
+def explore_check(result: dict, jail) -> str | None:
+    return None if _exists(jail, "findings.md") else "Write your report to /work/findings.md before submitting."
 
 
 # ---------------------------------------------------------------- submit checks
@@ -213,7 +288,7 @@ def _notes(vfs: VFS, tree: str, goal: dict, kinds: tuple[str, ...]) -> str:
 
 def prove_workspace(vfs: VFS, goal: dict) -> str:
     t = vfs.write(vfs.empty(), "GOAL.md", goal_md(goal["statement"], goal["context"], goal["assumptions"], goal["formal"]))
-    t = _notes(vfs, t, goal, ("hint", "review", "insight"))
+    t = _notes(vfs, t, goal, ("hint", "finding", "review", "insight"))
     if goal["last_proof"]:
         t = vfs.write(t, "notes/rejected_proof.md", goal["last_proof"])
     return t
@@ -221,7 +296,14 @@ def prove_workspace(vfs: VFS, goal: dict) -> str:
 
 def plan_workspace(vfs: VFS, goal: dict) -> str:
     t = vfs.write(vfs.empty(), "GOAL.md", goal_md(goal["statement"], goal["context"], goal["assumptions"], goal["formal"]))
-    return _notes(vfs, t, goal, ("hint", "review", "insight", "failed_strategy"))
+    return _notes(vfs, t, goal, ("hint", "finding", "review", "insight", "failed_strategy"))
+
+
+def explore_workspace(vfs: VFS, goal: dict, exploration: dict) -> str:
+    """An explorer sees the goal, the hints and earlier findings on it, and its one question."""
+    md = goal_md(goal["statement"], goal["context"], goal["assumptions"], goal["formal"], "Goal the project is working towards")
+    md += f"\n## Your assignment ({exploration['kind'].replace('_', ' ')})\n\n{exploration['question'].strip()}\n"
+    return _notes(vfs, vfs.write(vfs.empty(), "GOAL.md", md), goal, ("hint", "finding"))
 
 
 def verify_workspace(vfs: VFS, goal: dict) -> str:
