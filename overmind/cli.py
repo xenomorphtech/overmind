@@ -308,7 +308,29 @@ def cmd_jail(args) -> int:
 def cmd_serve(args) -> int:
     from .server import serve
 
-    serve(Config.load(args.config), args.host, args.port)
+    serve(Config.load(args.config), args.host, args.port, args.public_host, args.no_auth)
+    return 0
+
+
+def cmd_passwd(args) -> int:
+    """Set the web UI password (stored as a salted scrypt hash)."""
+    import getpass
+    import secrets
+
+    from .auth import set_password
+
+    if args.generate:
+        password = secrets.token_urlsafe(18)
+    elif not sys.stdin.isatty():
+        password = sys.stdin.readline().rstrip("\n")
+    else:
+        password = getpass.getpass("New web UI password: ")
+        if getpass.getpass("Again: ") != password:
+            raise ValueError("passwords do not match")
+    path = set_password(default_home(), password)
+    if args.generate:
+        print(password)
+    print(f"password set ({path}); restart `overmind serve` to apply; existing sessions are signed out", file=sys.stderr)
     return 0
 
 
@@ -371,7 +393,12 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("serve", help="web UI: watch the goal tree work and steer it")
     s.add_argument("--host", default="127.0.0.1")
     s.add_argument("--port", type=int, default=8377)
+    s.add_argument("--public-host", help="hostname a TLS reverse proxy serves this UI under (requires a password)")
+    s.add_argument("--no-auth", action="store_true", help="ignore a configured password (localhost only)")
     s.set_defaults(fn=cmd_serve)
+    s = sub.add_parser("passwd", help="set the web UI password")
+    s.add_argument("--generate", action="store_true", help="generate a random password and print it")
+    s.set_defaults(fn=cmd_passwd)
     s = sub.add_parser("jail", help="run a command in a throwaway jail")
     s.add_argument("--timeout", type=int, default=120)
     s.add_argument("command", nargs=argparse.REMAINDER)

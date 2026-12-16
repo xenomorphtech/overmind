@@ -150,6 +150,7 @@ dialog .err { color: var(--bad); margin-top: 8px; min-height: 1.2em; }
   <button id="b-stop" class="danger" title="Stop now and abandon tasks in flight">Stop</button>
   <button id="b-report">Write-up</button>
   <button id="b-new">New run</button>
+  <form id="f-out" method="post" action="/logout" hidden><button>Sign out</button></form>
 </header>
 
 <section id="canvas" aria-label="Goal tree">
@@ -240,6 +241,7 @@ dialog .err { color: var(--bad); margin-top: 8px; min-height: 1.2em; }
 <script>
 "use strict";
 const TOKEN = "__TOKEN__";
+document.getElementById("f-out").hidden = !"__AUTH__";
 const $ = (id) => document.getElementById(id);
 const S = { rid: null, snap: null, sel: null, seq: 0, view: { x: 30, y: 30, k: 1 }, treeKey: "", detailKey: "", fitted: false, attempts: null };
 
@@ -249,6 +251,7 @@ async function api(path, body) {
     headers: Object.assign({ "X-Overmind-Token": TOKEN }, body ? { "Content-Type": "application/json" } : {}),
     body: body ? JSON.stringify(body) : undefined,
   });
+  if (r.status === 401) { location.href = "/login"; throw new Error("not signed in"); }
   const j = await r.json().catch(() => ({ error: r.statusText }));
   if (!r.ok) throw new Error(j.error || r.statusText);
   return j;

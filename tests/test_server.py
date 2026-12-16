@@ -8,6 +8,7 @@ import threading
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -112,6 +113,79 @@ class ServerTest(unittest.TestCase):
         text = self.call(f"/api/attempts/{attempts[0]['id']}/file?path=proof.md")[1]["text"]
         self.assertEqual(text, "PROOF TEXT")
         self.assertIn("PROOF TEXT", self.call(f"/api/runs/{rid}/report")[1]["markdown"])
+
+
+@unittest.skipUnless(shutil.which("bwrap"), "bubblewrap not installed")
+class LoginTest(unittest.TestCase):
+    def setUp(self):
+        from overmind.auth import Auth, set_password
+
+        base = Path.home() / ".cache" / "overmind-tests"
+        base.mkdir(parents=True, exist_ok=True)
+        home = Path(tempfile.mkdtemp(dir=base))
+        self.addCleanup(shutil.rmtree, home, True)
+        data = copy.deepcopy(DEFAULTS)
+        cfg = Config(home, data)
+        cfg.validate()
+        set_password(home, "correct horse battery")
+        self.assertEqual((home / "ui_auth.json").stat().st_mode & 0o777, 0o600)
+        self.assertNotIn("correct horse", (home / "ui_auth.json").read_text())
+        app = App(cfg, lambda: Overmind(cfg, {}, echo=lambda line: None))
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app, set()))
+        self.port = self.httpd.server_address[1]
+        self.httpd.RequestHandlerClass = make_handler(app, {f"127.0.0.1:{self.port}"}, Auth(home), behind_proxy=True)
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        self.addCleanup(self.httpd.shutdown)
+        self.token = app.token
+
+    def http(self, method, path, form=None, cookie=None, client="9.9.9.9"):
+        import http.client
+
+        c = http.client.HTTPConnection("127.0.0.1", self.port)
+        headers = {"X-Forwarded-For": client, "X-Overmind-Token": self.token}
+        if cookie:
+            headers["Cookie"] = cookie
+        body = None
+        if form is not None:
+            body = urllib.parse.urlencode(form)
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+        c.request(method, path, body, headers)
+        r = c.getresponse()
+        out = (r.status, r.getheader("Location"), r.getheader("Set-Cookie"), r.read().decode())
+        c.close()
+        return out
+
+    def test_everything_is_behind_the_login(self):
+        self.assertEqual(self.http("GET", "/")[:2], (303, "/login"))
+        self.assertEqual(self.http("GET", "/api/runs")[0], 401)
+        self.assertEqual(self.http("POST", "/api/runs", {"x": 1})[0], 401)
+        status, _, _, page = self.http("GET", "/login")
+        self.assertEqual(status, 200)
+        self.assertNotIn(self.token, page)  # the API token is only handed to signed-in pages
+        self.assertEqual(self.http("GET", "/", cookie="overmind_session=9999999999.forged")[0], 303)
+
+    def test_login_sets_a_hardened_cookie_and_logout_clears_it(self):
+        status, _, _, page = self.http("POST", "/login", {"password": "wrong"})
+        self.assertEqual(status, 401)
+        self.assertIn("Wrong password", page)
+        status, where, cookie, _ = self.http("POST", "/login", {"password": "correct horse battery"})
+        self.assertEqual((status, where), (303, "/"))
+        for flag in ("HttpOnly", "SameSite=Strict", "Secure", "Path=/"):
+            self.assertIn(flag, cookie)
+        session = cookie.split(";")[0]
+        status, _, _, page = self.http("GET", "/", cookie=session)
+        self.assertEqual(status, 200)
+        self.assertIn(self.token, page)
+        self.assertEqual(self.http("GET", "/api/runs", cookie=session)[0], 200)
+        tampered = session.split(".")[0][:-1] + "9." + session.split(".")[1]  # extend the expiry
+        self.assertEqual(self.http("GET", "/api/runs", cookie=tampered)[0], 401)
+        self.assertIn("Max-Age=0", self.http("POST", "/logout", {}, cookie=session)[2])
+
+    def test_repeated_failures_lock_out_that_client_only(self):
+        for _ in range(5):
+            self.assertEqual(self.http("POST", "/login", {"password": "guess"}, client="6.6.6.6")[0], 401)
+        self.assertEqual(self.http("POST", "/login", {"password": "correct horse battery"}, client="6.6.6.6")[0], 429)
+        self.assertEqual(self.http("POST", "/login", {"password": "correct horse battery"}, client="7.7.7.7")[0], 303)
 
 
 if __name__ == "__main__":

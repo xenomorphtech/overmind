@@ -14,14 +14,17 @@ token (embedded in the page) and a local Host header.
 
 from __future__ import annotations
 
+import html
 import json
 import secrets
 import threading
 import time
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from .auth import COOKIE, LOGIN_PAGE, SESSION_SECONDS, Auth
 from .config import Config
 from .orchestrator import Overmind
 from .report import report
@@ -195,9 +198,59 @@ def brief_attempt(a: dict) -> str:
     return f"{len(res.get('strategies', []))} strategies proposed"
 
 
-def make_handler(app: App, allowed_hosts: set[str]):
+def make_handler(app: App, allowed_hosts: set[str], auth: Auth | None = None, behind_proxy: bool = False):
+    """`auth` turns on password login.  `behind_proxy` means a local TLS reverse
+    proxy fronts this server: cookies are marked Secure and the client address
+    for login throttling is taken from the proxy's X-Forwarded-For."""
+
     class Handler(BaseHTTPRequestHandler):
         server_version = "overmind"
+
+        def client(self) -> str:
+            if behind_proxy and self.client_address[0] in ("127.0.0.1", "::1"):
+                return self.headers.get("X-Forwarded-For", "").split(",")[-1].strip() or "proxy"
+            return self.client_address[0]
+
+        def signed_in(self) -> bool:
+            if not auth:
+                return True
+            morsel = SimpleCookie(self.headers.get("Cookie", "")).get(COOKIE)
+            return auth.valid(morsel.value if morsel else None)
+
+        def redirect(self, where: str, cookie: str | None = None, max_age: int = 0):
+            self.send_response(303)
+            self.send_header("Location", where)
+            if cookie is not None:
+                self.send_header("Set-Cookie", f"{COOKIE}={cookie}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max_age}"
+                                 + ("; Secure" if behind_proxy else ""))
+            self.send_header("Content-Length", "0")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+
+        def handle_auth(self, method: str, path: str) -> bool:
+            """Serve /login and /logout.  Returns True if the request was handled."""
+            if path == "/logout" and method == "POST":
+                self.redirect("/login", "", 0)
+            elif path == "/login" and method == "GET":
+                if self.signed_in():
+                    self.redirect("/")
+                else:
+                    self.send(200, LOGIN_PAGE.replace("__ERROR__", ""), "text/html")
+            elif path == "/login" and method == "POST":
+                raw = self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 4096)).decode("utf-8", "replace")
+                password = parse_qs(raw).get("password", [""])[0]
+                try:
+                    cookie = auth.login(password, self.client())
+                    error = "Wrong password."
+                except PermissionError as e:
+                    cookie, error = None, str(e).capitalize() + "."
+                if cookie:
+                    self.redirect("/", cookie, SESSION_SECONDS)
+                else:
+                    self.send(429 if "many" in error else 401, LOGIN_PAGE.replace("__ERROR__", html.escape(error)), "text/html")
+            else:
+                return False
+            return True
 
         def log_message(self, *args):  # quiet
             pass
@@ -209,7 +262,7 @@ def make_handler(app: App, allowed_hosts: set[str]):
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Content-Security-Policy", "default-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
+            self.send_header("Content-Security-Policy", "default-src 'self' 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'")
             self.end_headers()
             self.wfile.write(data)
 
@@ -220,8 +273,15 @@ def make_handler(app: App, allowed_hosts: set[str]):
             try:
                 if self.headers.get("Host", "") not in allowed_hosts:
                     raise ApiError(403, "unexpected Host header")
+                if auth and self.handle_auth(method, url.path):
+                    return
+                if not self.signed_in():
+                    if parts and parts[0] == "api":
+                        raise ApiError(401, "not signed in")
+                    return self.redirect("/login")
                 if method == "GET" and not parts:
-                    return self.send(200, PAGE.read_text().replace("__TOKEN__", app.token), "text/html")
+                    page = PAGE.read_text().replace("__TOKEN__", app.token).replace("__AUTH__", "1" if auth else "")
+                    return self.send(200, page, "text/html")
                 if not parts or parts[0] != "api":
                     raise ApiError(404, "not found")
                 if not secrets.compare_digest(self.headers.get("X-Overmind-Token", ""), app.token):
@@ -271,14 +331,22 @@ def make_handler(app: App, allowed_hosts: set[str]):
     return Handler
 
 
-def serve(cfg: Config, host: str = "127.0.0.1", port: int = 8377) -> None:
+def serve(cfg: Config, host: str = "127.0.0.1", port: int = 8377, public_host: str | None = None,
+          no_auth: bool = False) -> None:
+    """`public_host` is the name a TLS reverse proxy serves this UI under."""
+    auth = Auth(cfg.home) if Auth.configured(cfg.home) and not no_auth else None
+    exposed = bool(public_host) or host not in ("127.0.0.1", "localhost")
+    if exposed and not auth:
+        raise RuntimeError("refusing to serve beyond localhost without a password: run `overmind passwd` first"
+                           if not no_auth else "--no-auth is only allowed on localhost")
     app = App(cfg)
     allowed = {f"{h}:{port}" for h in {host, "localhost", "127.0.0.1"}}
-    httpd = ThreadingHTTPServer((host, port), make_handler(app, allowed))
+    if public_host:
+        allowed |= {public_host, f"{public_host}:443"}
+    httpd = ThreadingHTTPServer((host, port), make_handler(app, allowed, auth, bool(public_host)))
     httpd.daemon_threads = True
-    print(f"Overmind UI: http://{'localhost' if host in ('127.0.0.1', '0.0.0.0') else host}:{port}")
-    if host not in ("127.0.0.1", "localhost"):
-        print("warning: listening beyond localhost; anyone who can load the page can start model work")
+    print(f"Overmind UI: " + (f"https://{public_host} (proxied to {host}:{port})" if public_host else f"http://{host}:{port}")
+          + (" · password login on" if auth else " · no login (localhost only)"), flush=True)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
