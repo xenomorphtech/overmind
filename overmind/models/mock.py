@@ -10,5 +10,5 @@ class Mock(Brain):
         """`fn(system, messages, tools) -> Reply`."""
         self.name, self.fn = name, fn
 
-    def complete(self, system, messages, tools):
+    def complete(self, system, messages, tools, on_progress=None):
         return self.fn(system, messages, tools)

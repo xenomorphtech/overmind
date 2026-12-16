@@ -43,7 +43,7 @@ class Codex(Brain):
             "Accept": "text/event-stream",
         }
 
-    def complete(self, system, messages, tools):
+    def complete(self, system, messages, tools, on_progress=None):
         items = []
         for m in messages:
             if m["role"] == "user":
@@ -76,13 +76,15 @@ class Codex(Brain):
         last = None
         for attempt in range(3):  # a stream that stalls or breaks is retried from scratch
             try:
-                return self._stream(body)
+                if on_progress and attempt:
+                    on_progress("reset", "")
+                return self._stream(body, on_progress or (lambda kind, text: None))
             except OSError as e:
                 last = ModelError(f"{self.name}: stream failed: {type(e).__name__}: {e}")
                 time.sleep(5 * (attempt + 1))
         raise last
 
-    def _stream(self, body: dict) -> Reply:
+    def _stream(self, body: dict, progress) -> Reply:
         final, error = None, None
         deadline = time.monotonic() + self.call_timeout
         with http_post(self.url, self._headers(), body, self.timeout, on_401=self._headers) as r:
@@ -100,6 +102,10 @@ class Codex(Brain):
                 except json.JSONDecodeError:
                     continue
                 kind = ev.get("type", "")
+                if kind.endswith(".delta") and isinstance(ev.get("delta"), str):
+                    progress("reasoning" if "reasoning" in kind else "tool" if "function_call" in kind else "text",
+                             ev["delta"])
+                    continue
                 if kind in ("response.completed", "response.incomplete"):
                     final = ev["response"]
                 elif kind in ("response.failed", "error"):

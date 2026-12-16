@@ -105,13 +105,18 @@ def run_agent(
     shell_timeout: int = 120,
     max_shell_timeout: int = 900,
     task_timeout: float = 2400,
-    on_step=None,
+    on_event=None,
 ) -> AgentResult:
     """Drive `brain` until it calls submit() with a valid result.
 
     `submit_check(result, jail) -> str | None` may reject a submission with a
     message for the model (e.g. "proof.md is missing").
-    `on_step(step, tool name, short description)` is called before each tool call.
+    `on_event(kind, *args)` reports progress as it happens:
+      ("turn", step)                      a model turn begins
+      ("stream", kind, text)              text streaming from the model
+      ("turn_done", usage, text, calls)   the turn finished
+      ("tool", name, short argument)      a tool call begins
+      ("tool_done", name, output)         it finished
     """
     tools = BASE_TOOLS + [
         {"name": "submit", "description": "Finish the task and report your result. Call exactly once, last.",
@@ -121,6 +126,10 @@ def run_agent(
     out = AgentResult()
     deadline = time.monotonic() + task_timeout
     nudges = 0
+
+    def emit(kind: str, *a):
+        if on_event:
+            on_event(kind, *a)
 
     def log(kind: str, **kw):
         out.transcript.append({"t": round(time.time(), 2), "kind": kind, **kw})
@@ -134,13 +143,15 @@ def run_agent(
             break
         out.steps += 1
         try:
-            reply = brain.complete(system, messages, tools)
+            emit("turn", out.steps)
+            reply = brain.complete(system, messages, tools, lambda kind, text: emit("stream", kind, text))
         except ModelError as e:
             out.error = f"model error: {e}"
             break
         for k in ("input", "output"):
             out.usage[k] += reply.usage.get(k, 0)
         messages.append(reply.as_message())
+        emit("turn_done", reply.usage, reply.text, [{"name": c.name, "arguments": c.arguments} for c in reply.tool_calls])
         log("assistant", text=reply.text,
             calls=[{"name": c.name, "arguments": c.arguments} for c in reply.tool_calls])
 
@@ -155,9 +166,8 @@ def run_agent(
 
         left = max_steps - out.steps
         for call in reply.tool_calls:
-            if on_step:
-                arg = call.arguments.get("command") or call.arguments.get("path") or ""
-                on_step(out.steps, call.name, " ".join(str(arg).split())[:100])
+            arg = call.arguments.get("command") or call.arguments.get("path") or ""
+            emit("tool", call.name, " ".join(str(arg).split())[:100])
             if call.error:
                 result = f"error: {call.error}"
             elif call.name == "submit":
@@ -202,6 +212,7 @@ def run_agent(
                 result += f"\n\n[harness] Only {left} step(s) left. Call submit now with what you have."
             messages.append({"role": "tool", "call_id": call.id, "name": call.name, "output": result})
             log("tool", name=call.name, output=result)
+            emit("tool_done", call.name, result)
     if out.error is None:
         out.error = "step limit reached without a valid submit"
     log("error", text=out.error)

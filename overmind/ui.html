@@ -90,7 +90,7 @@ header .spacer { flex: 1; }
 
 aside { background: var(--surface); border-left: 1px solid var(--line); overflow-y: auto; padding: 14px; }
 aside h2 { font-size: 15px; }
-aside h3 { font-size: 11.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 16px 0 5px; }
+aside h3, dialog h3 { font-size: 11.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 16px 0 5px; }
 aside .headline { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .box { background: var(--sunken); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px;
@@ -107,12 +107,43 @@ ul.plain { list-style: none; margin: 0; padding: 0; display: flex; flex-directio
 .note { border-left: 3px solid var(--line); padding-left: 8px; }
 .note.hint { border-color: var(--accent); } .note.review { border-color: var(--warn); } .note.failed_strategy { border-color: var(--bad); }
 
-footer { grid-column: 1 / -1; background: var(--surface); border-top: 1px solid var(--line); height: 190px;
+footer { grid-column: 1 / -1; background: var(--surface); border-top: 1px solid var(--line); height: 250px;
   display: flex; flex-direction: column; }
 footer.closed { height: auto; } footer.closed #events { display: none; }
+footer:not(.busy) { height: 190px; } footer.closed:not(.busy), footer.closed { height: auto; }
 #logbar { display: flex; align-items: center; gap: 10px; padding: 5px 14px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
-#running { display: flex; gap: 6px; flex-wrap: wrap; flex: 1; min-width: 0; }
-#running .chip { font-weight: 500; max-width: 46ch; overflow: hidden; text-overflow: ellipsis; display: inline-block; cursor: pointer; border: 0; }
+#logbar .grow { flex: 1; }
+#running { display: flex; gap: 8px; padding: 7px 14px; overflow-x: auto; border-bottom: 1px solid var(--line); flex: none; }
+#running:empty { display: none; }
+.tcard { flex: none; width: 300px; text-align: left; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--line);
+  border-left: 4px solid var(--accent); background: var(--surface); display: grid; gap: 3px; font-size: 12.5px; }
+#live .tcard { width: 100%; }
+.tcard .l1 { display: flex; align-items: center; gap: 6px; }
+.tcard .l1 .time { margin-left: auto; font-variant-numeric: tabular-nums; font-weight: 650; }
+.tcard .l2 { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tcard .l2 b { color: var(--ink); font-weight: 600; }
+.tcard .l3 { display: flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
+.tcard .plus { color: var(--accent); font-weight: 650; }
+.tcard[data-phase="tool"], .tcard[data-phase="lean"] { border-left-color: var(--warn); }
+.spin { width: 11px; height: 11px; border-radius: 50%; border: 2px solid var(--accent-bg); border-top-color: var(--accent);
+  animation: spin .9s linear infinite; flex: none; }
+[data-phase="tool"] .spin, [data-phase="lean"] .spin { border-color: var(--warn-bg); border-top-color: var(--warn); animation-duration: 1.8s; }
+[data-phase="starting"] .spin, [data-phase="finishing"] .spin { animation-duration: 2.4s; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.spark { flex: none; }
+.spark rect { fill: var(--accent); opacity: .75; }
+.flowbar { height: 3px; border-radius: 2px; background: var(--sunken); overflow: hidden; }
+.flowbar i { display: block; height: 100%; width: 40%; border-radius: 2px; background: var(--accent); opacity: 0; }
+.flow .flowbar i { opacity: 1; animation: flow 1.1s linear infinite; }
+@keyframes flow { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+@media (prefers-reduced-motion: reduce) { .spin, .flow .flowbar i { animation: none; } .flow .flowbar i { width: 100%; } }
+.streambox { font-family: var(--mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--sunken);
+  border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; height: 150px; overflow: auto; }
+.tl { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; align-items: center; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.tl .bars { display: flex; align-items: center; gap: 2px; }
+.tl .bars i { display: inline-block; height: 9px; border-radius: 2px; min-width: 2px; background: var(--accent); }
+.tl .bars i.tool { background: var(--warn); }
+.tl .bars span { margin-left: 6px; color: var(--muted); }
 #events { overflow-y: auto; flex: 1; padding: 6px 14px; font-family: var(--mono); font-size: 12px; }
 #events div { white-space: pre-wrap; overflow-wrap: anywhere; }
 #events .t { color: var(--muted); }
@@ -169,9 +200,10 @@ dialog .err { color: var(--bad); margin-top: 8px; min-height: 1.2em; }
 <footer id="log">
   <div id="logbar">
     <button id="b-log" class="link" aria-expanded="true">Activity ▾</button>
-    <div id="running"></div>
+    <span id="runcount" class="muted grow"></span>
     <label class="muted"><input type="checkbox" id="c-steps"> tool calls</label>
   </div>
+  <div id="running" aria-label="Tasks running now"></div>
   <div id="events" role="log" aria-live="off"></div>
 </footer>
 
@@ -243,7 +275,8 @@ dialog .err { color: var(--bad); margin-top: 8px; min-height: 1.2em; }
 const TOKEN = "__TOKEN__";
 document.getElementById("f-out").hidden = !"__AUTH__";
 const $ = (id) => document.getElementById(id);
-const S = { rid: null, snap: null, sel: null, seq: 0, view: { x: 30, y: 30, k: 1 }, treeKey: "", detailKey: "", fitted: false, attempts: null };
+const S = { rid: null, snap: null, sel: null, seq: 0, view: { x: 30, y: 30, k: 1 }, treeKey: "", detailKey: "", fitted: false, attempts: null,
+  skew: 0, rates: {}, last: {}, liveTimer: null };
 
 async function api(path, body) {
   const r = await fetch("/api" + path, {
@@ -267,13 +300,80 @@ function el(spec, attrs, ...kids) {
     if (k === "onclick") e.addEventListener("click", v);
     else if (k === "text") e.textContent = v;
     else e.setAttribute(k, v === true ? "" : v);
+    if (k === "data-tick") e.textContent = dur(nowS() - v);  // a timer the 250 ms ticker keeps current
   }
   for (const kid of kids.flat()) if (kid != null && kid !== false) e.append(kid);
   return e;
 }
 const short = (s, n) => { s = String(s || "").replace(/\s+/g, " ").trim(); return s.length > n ? s.slice(0, n - 1) + "…" : s; };
 const clock = (ts) => new Date(ts * 1000).toLocaleTimeString([], { hour12: false });
-const since = (ts) => { const s = Math.max(0, Math.round(Date.now() / 1000 - ts)); return s < 90 ? s + "s" : Math.round(s / 60) + " min"; };
+const nowS = () => Date.now() / 1000 + (S.skew || 0);  // server clock
+const dur = (s) => { s = Math.max(0, Math.round(s)); const m = Math.floor(s / 60), h = Math.floor(m / 60);
+  return h ? `${h}:${String(m % 60).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}` : m ? `${m}:${String(s % 60).padStart(2, "0")}` : s + "s"; };
+const tok = (n) => n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e4 ? Math.round(n / 1e3) + "k" : n >= 1e3 ? (n / 1e3).toFixed(1) + "k" : String(n);
+setInterval(() => document.querySelectorAll("[data-tick]").forEach((n) => { n.textContent = dur(nowS() - +n.dataset.tick); }), 250);
+
+/* ---------- live task cards ---------- */
+const streamTokens = (L) => Math.round(Object.values((L && L.stream) || {}).reduce((a, b) => a + b, 0) / 4);
+function phaseText(a) {
+  const L = a.live || {};
+  if (L.phase === "model") {
+    const what = { reasoning: "model thinking", text: "model writing", tool: "model composing a tool call" }[L.tail_kind] || "waiting for the model";
+    return [`turn ${L.step}/${L.max_steps}`, what];
+  }
+  if (L.phase === "tool") return [`turn ${L.step}/${L.max_steps}`, `running ${L.tool.name}` + (L.tool.arg ? ": " + L.tool.arg : "")];
+  if (L.phase === "lean") return ["checking", "Lean kernel check of the submitted proof"];
+  if (L.phase === "finishing") return ["finishing", "saving the workspace"];
+  return ["starting", "preparing the jail"];
+}
+function sparkline(rates) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"), W = 64, H = 16, n = 32, max = Math.max(20, ...rates);
+  svg.setAttribute("class", "spark"); svg.setAttribute("width", W); svg.setAttribute("height", H); svg.setAttribute("aria-hidden", "true");
+  rates.slice(-n).forEach((r, i, arr) => {
+    const h = Math.max(1, Math.round((r / max) * H)), bar = document.createElementNS(svg.namespaceURI, "rect");
+    bar.setAttribute("x", (n - arr.length + i) * 2); bar.setAttribute("y", H - h); bar.setAttribute("width", 1.5); bar.setAttribute("height", h);
+    svg.append(bar);
+  });
+  return svg;
+}
+function makeCard(a) {
+  const r = {};
+  const root = el("button.tcard", { onclick: () => { select(a.node); liveView(a.id); } },
+    el("span.l1", {}, el("span.spin"), el("b", { text: a.model }), el("span", { text: KIND[a.kind] }), el("span.time", { "data-tick": a.started, title: "time since the task started" })),
+    r.l2 = el("span.l2"),
+    el("span.l3", {}, r.spark = el("span"), r.out = el("span"), r.plus = el("span.plus"), r.in = el("span.muted")),
+    el("span.flowbar", {}, el("i")));
+  return { root, update(t) {
+    const L = t.live || {}, [turn, what] = phaseText(t), est = streamTokens(L);
+    root.dataset.phase = L.phase || "starting";
+    root.classList.toggle("flow", L.phase === "model" && (S.rates[t.id] || []).slice(-2).some((x) => x > 0));
+    root.title = what + (t.last_step ? "\nlast tool call: " + t.last_step : "");
+    r.l2.replaceChildren(el("b", { text: turn }), " · " + what + " · ", el("span", { "data-tick": L.since || t.started }));
+    r.spark.replaceChildren(sparkline(S.rates[t.id] || []));
+    r.out.textContent = tok(L.tok_out || 0) + " out";
+    r.plus.textContent = L.phase === "model" && est ? "+≈" + tok(est) + " streaming" : "";
+    r.in.textContent = tok(L.tok_in || 0) + " in";
+  } };
+}
+function reconcile(box, tasks) {
+  const cards = box._cards || (box._cards = new Map());
+  for (const [id, c] of cards) if (!tasks.some((t) => t.id === id)) { c.root.remove(); cards.delete(id); }
+  for (const t of tasks) {
+    if (!cards.has(t.id)) { const c = makeCard(t); cards.set(t.id, c); box.append(c.root); }
+    cards.get(t.id).update(t);
+  }
+}
+function sampleRates(snap) {
+  const seen = new Set();
+  for (const a of snap.running) {
+    seen.add(a.id);
+    const total = ((a.live || {}).tok_out || 0) + streamTokens(a.live), prev = S.last[a.id];
+    S.last[a.id] = { t: snap.now, v: total };
+    if (prev && snap.now > prev.t) (S.rates[a.id] || (S.rates[a.id] = [])).push(Math.max(0, (total - prev.v) / (snap.now - prev.t)));
+    if ((S.rates[a.id] || []).length > 64) S.rates[a.id].shift();
+  }
+  for (const id of Object.keys(S.last)) if (!seen.has(id)) { delete S.last[id]; delete S.rates[id]; }
+}
 
 /* ---------- state of a node, as shown ---------- */
 const KIND = { prove: "proving", plan: "planning", verify: "under review", glue: "glue under review" };
@@ -360,7 +460,8 @@ function drawTree() {
       "data-id": p.id, title: short(text, 400),
       "aria-label": (p.type === "goal" ? "Goal: " : "Strategy: ") + short(text, 120) + ". " + st.label,
       onclick: () => select(p.id),
-    }, el("span.st", {}, st.label, p.type === "goal" ? el("span.id", { text: "d" + p.data.difficulty }) : null),
+    }, el("span.st", {}, st.label, st.cls === "working" ? el("span.id", { "data-tick": busyOn(p.id)[0].started })
+         : p.type === "goal" ? el("span.id", { text: "d" + p.data.difficulty }) : null),
        el("span.tx", { text: short(text, 160) }));
     nodes.append(n);
   }
@@ -510,9 +611,9 @@ function drawRunningLines() {
   const box = $("live");
   if (!box) return;
   const busy = busyOn(S.sel);
-  box.replaceChildren(...(busy.length ? section("Working now", el("ul.plain", {}, busy.map((a) =>
-    el("li.note.hint", {}, el("div", {}, el("b", { text: a.model }), " " + KIND[a.kind] + " · " + since(a.started)),
-      el("div.muted.mono", { text: a.last_step || "thinking…" }))))) : []));
+  if (busy.length && !box._list) { box._list = el("div", { style: "display:grid;gap:6px" }); box.append(el("h3", { text: "Working now" }), box._list); }
+  if (!busy.length && box._list) { box.replaceChildren(); box._list = null; }
+  if (busy.length) reconcile(box._list, busy);
 }
 
 /* ---------- header, log ---------- */
@@ -521,8 +622,10 @@ function drawHeader() {
   const state = live ? "working" : r.status;
   $("runchip").className = "chip " + ({ proved: "proved", refuted: "refuted", failed: "rejected", working: "working" }[state] || "");
   $("runchip").textContent = { new: "not started", running: "interrupted", paused: "paused", failed: "failed: options exhausted", working: "working" }[state] || state;
-  const tok = (n) => n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? Math.round(n / 1e3) + "k" : n;
-  $("stats").textContent = `${r.jobs} tasks · ${tok(r.tokens.input)} in / ${tok(r.tokens.output)} out tokens`;
+  const run = S.snap.running || [], li = run.reduce((n, a) => n + ((a.live || {}).tok_in || 0), 0),
+    lo = run.reduce((n, a) => n + ((a.live || {}).tok_out || 0) + streamTokens(a.live), 0);
+  $("stats").textContent = `${r.jobs} tasks done` + (run.length ? ` · ${run.length} running` : "")
+    + ` · ${tok(r.tokens.input + li)} in / ${tok(r.tokens.output + lo)} out tokens`;
   const settled = r.status === "proved" || r.status === "refuted";
   $("b-start").disabled = live || settled;
   $("b-start").textContent = r.status === "new" ? "Start" : "Resume";
@@ -537,8 +640,10 @@ function drawLog(events) {
   }
   while (box.childElementCount > 1500) box.firstChild.remove();
   if (stick) box.scrollTop = box.scrollHeight;
-  $("running").replaceChildren(...(S.snap.running || []).map((a) =>
-    el("button.chip.working", { title: a.last_step, onclick: () => select(a.node), text: `${a.model} ${KIND[a.kind]} · ${since(a.started)}` })));
+  const tasks = S.snap.running || [];
+  reconcile($("running"), tasks);
+  $("log").classList.toggle("busy", tasks.length > 0);
+  $("runcount").textContent = tasks.length ? `${tasks.length} task${tasks.length > 1 ? "s" : ""} running · click one for its live view` : "";
 }
 $("c-steps").onchange = () => { const on = $("c-steps").checked; document.querySelectorAll('#events [data-kind="step"]').forEach((n) => (n.hidden = !on)); };
 $("b-log").onclick = () => { const closed = $("log").classList.toggle("closed"); $("b-log").textContent = closed ? "Activity ▸" : "Activity ▾"; $("b-log").setAttribute("aria-expanded", !closed); };
@@ -547,7 +652,9 @@ $("b-log").onclick = () => { const closed = $("log").classList.toggle("closed");
 async function loadRuns(pick) {
   const runs = await api("/runs"), sel = $("runs");
   sel.replaceChildren(...runs.map((r) => el("option", { value: r.id, text: `${short(r.statement, 70)}  ·  ${r.driving ? "working" : r.status}` })));
-  const want = pick || S.rid || location.hash.slice(1) || (runs[0] && runs[0].id);
+  const [hashRun, hashTask] = location.hash.slice(1).split("/");  // #run or #run/task (deep link to a task view)
+  if (hashTask && !S.rid) S.openTask = hashTask;
+  const want = pick || S.rid || hashRun || (runs[0] && runs[0].id);
   if (want && runs.some((r) => r.id === want)) { sel.value = want; if (want !== S.rid) openRun(want); }
   const none = !runs.length;
   $("empty").hidden = !none;
@@ -556,6 +663,7 @@ async function loadRuns(pick) {
 }
 function openRun(rid) {
   S.rid = rid; S.snap = null; S.sel = null; S.seq = 0; S.treeKey = ""; S.detailKey = ""; S.fitted = false; S.attempts = null;
+  S.rates = {}; S.last = {}; reconcile($("running"), []);
   location.hash = rid;
   $("events").replaceChildren(); $("nodes").replaceChildren(); $("edges").replaceChildren(); $("detail").replaceChildren();
   poll();
@@ -570,11 +678,14 @@ async function poll() {
     if (rid !== S.rid) return;
     const was = S.snap;
     S.snap = snap;
+    S.skew = snap.now - Date.now() / 1000;
+    S.polled = Date.now();
+    sampleRates(snap);
     $("banner").hidden = true;
     const key = JSON.stringify([snap.goals.map((g) => [g.id, g.status, g.pn, g.trust, g.difficulty, !!g.candidate, g.strategies, g.statement]),
       snap.strategies.map((s) => [s.id, s.status, s.glue_status, s.subgoals]), snap.running.map((a) => [a.node, a.kind, a.model])]);
     if (key !== S.treeKey) { S.treeKey = key; drawTree(); if (S.attempts && S.sel) loadAttempts(); }
-    if (!S.fitted) { S.fitted = true; fit(); if (!S.sel) select(snap.root); }
+    if (!S.fitted) { S.fitted = true; fit(); if (!S.sel) select(snap.root); if (S.openTask) { viewAttempt(S.openTask); S.openTask = null; } }
     drawHeader(); drawDetail(); drawLog(snap.events);
     if (was && was.run.driving !== snap.run.driving || Date.now() - lastRuns > 15000) { lastRuns = Date.now(); loadRuns(); }
   } catch (e) {
@@ -582,7 +693,8 @@ async function poll() {
     $("banner").textContent = /token|Host/.test(e.message) ? "Session expired: reload the page." : "Connection to the server lost. Retrying…";
   } finally { polling = false; }
 }
-setInterval(poll, 2000);
+// Every second while tasks are running, every two otherwise.
+setInterval(() => { if ((S.snap && S.snap.running.length) || Date.now() - (S.polled || 0) > 1900) poll(); }, 1000);
 document.addEventListener("visibilitychange", poll);
 $("runs").onchange = () => openRun($("runs").value);
 
@@ -659,31 +771,83 @@ $("b-report").onclick = async () => {
   try { const r = await api(`/runs/${S.rid}/report`); show([el("h2", { text: "Write-up (Markdown)" }), el("div.box", { style: "max-height:65vh", text: r.markdown })], r.markdown); }
   catch (e) { alert(e.message); }
 };
-async function viewAttempt(aid) {
-  let a;
-  try { a = await api("/attempts/" + aid); } catch (e) { return alert(e.message); }
-  const fileBox = el("div");
-  const files = (which, list) => list.length ? el("div.files", {}, list.map((p) => el("button", { class: "mono", text: p, onclick: async () => {
-    try { const f = await api(`/attempts/${aid}/file?which=${which}&path=${encodeURIComponent(p)}`); fileBox.replaceChildren(el("h3", { text: p }), el("div.box", { text: f.text })); }
-    catch (e) { fileBox.replaceChildren(el("p.err", { text: e.message })); }
-  } }))) : el("span.muted", { text: "none" });
-  const turns = a.transcript.map((t) => {
+function renderTurns(model, transcript) {
+  return transcript.map((t) => {
     if (t.kind === "user") return el("div.turn", {}, el("div.who", { text: "task" }), el("div.text", { text: t.text }));
-    if (t.kind === "assistant") return el("div.turn", {}, el("div.who", { text: a.model }), t.text ? el("div.text", { text: t.text }) : null,
+    if (t.kind === "assistant") return el("div.turn", {}, el("div.who", { text: model }), t.text ? el("div.text", { text: t.text }) : null,
       t.calls.map((c) => { const arg = c.arguments.command || c.arguments.content || JSON.stringify(c.arguments, null, 1);
         return fold("→ " + c.name + " " + short(c.arguments.path || c.arguments.command || "", 90), arg, c.name === "shell" && arg.length < 600); }));
     if (t.kind === "tool") return el("div.turn", {}, fold("← " + t.name + " result (" + t.output.length + " chars)", t.output, t.output.length < 500));
     if (t.kind === "error") return el("div.turn", {}, el("div.who", { text: "error" }), el("div.text", { text: t.text }));
     return null;
   });
+}
+async function viewAttempt(aid) {
+  let a;
+  try { a = await api("/attempts/" + aid); } catch (e) { return alert(e.message); }
+  if (a.status === "running" && a.live) return liveView(aid, a);
+  const fileBox = el("div");
+  const files = (which, list) => list.length ? el("div.files", {}, list.map((p) => el("button", { class: "mono", text: p, onclick: async () => {
+    try { const f = await api(`/attempts/${aid}/file?which=${which}&path=${encodeURIComponent(p)}`); fileBox.replaceChildren(el("h3", { text: p }), el("div.box", { text: f.text })); }
+    catch (e) { fileBox.replaceChildren(el("p.err", { text: e.message })); }
+  } }))) : el("span.muted", { text: "none" });
   show([el("h2", { text: `${a.kind} by ${a.model} — ${a.status}` }),
-    el("div.muted", { text: `${a.id} · ${clock(a.started)}` + (a.steps != null ? ` · ${a.steps} steps · ${Math.round(a.seconds)}s · ${a.usage.input} in / ${a.usage.output} out tokens` : "") }),
+    el("div.muted", { text: `${a.id} · ${clock(a.started)}` + (a.steps != null ? ` · ${a.steps} steps · ${dur(a.seconds)} · ${tok(a.usage.input)} in / ${tok(a.usage.output)} out tokens` : "") }),
     a.error ? el("div.box", { text: a.error }) : null,
     a.result ? fold("Result", JSON.stringify(a.result, null, 2), true) : null,
     a.lean_log ? fold("Lean kernel check: " + (a.lean_ok ? "passed" : "FAILED"), a.lean_log, !a.lean_ok) : null,
     el("h3", { text: "Files it was given" }), files("given", a.given), el("h3", { text: "Files it left" }), files("left", a.left), fileBox,
-    el("h3", { text: "Transcript" }), a.transcript.length ? el("div", {}, turns) : el("p.muted", { text: a.status === "running" ? "Available when the task finishes; tick “tool calls” in the activity log to follow it live." : "No transcript." })]);
+    el("h3", { text: "Transcript" }), a.transcript.length ? el("div", {}, renderTurns(a.model, a.transcript)) : el("p.muted", { text: "No transcript." })]);
 }
+
+/* A running task, refreshed every second: phase, timers, tokens, the text streaming in, turns so far. */
+async function liveView(aid, first) {
+  clearInterval(S.liveTimer);
+  let a = first;
+  if (!a) { try { a = await api("/attempts/" + aid); } catch (e) { return alert(e.message); } }
+  if (a.status !== "running" || !a.live) return viewAttempt(aid);
+  const r = {};
+  show([el("h2", {}, el("span.spin", { style: "display:inline-block;margin-right:8px" }), `${a.kind} by ${a.model} — running`),
+    el("dl.kv", {},
+      el("dt", { text: "Elapsed" }), el("dd", {}, el("b", { "data-tick": a.started })),
+      el("dt", { text: "Now" }), r.now = el("dd"),
+      el("dt", { text: "Tokens" }), r.tok = el("dd"),
+      el("dt", { text: "Given" }), el("dd.mono", { text: a.given.join("  ") || "nothing" })),
+    r.streamTitle = el("h3"), r.stream = el("div.streambox", { "aria-live": "off" }),
+    el("h3", { text: "Turns so far" }), r.turns = el("div.tl"),
+    el("h3", { text: "Transcript so far" }), r.script = el("div")]);
+  let entries = -1;
+  const paint = (x) => {
+    const L = x.live, [turn, what] = phaseText(x), est = streamTokens(L);
+    r.now.replaceChildren(el("b", { text: turn }), " · " + what + " · ", el("span", { "data-tick": L.since }));
+    r.tok.textContent = `${tok(L.tok_in)} in · ${tok(L.tok_out)} out` + (L.phase === "model" && est ? ` · +≈${tok(est)} streaming in this turn` : "");
+    const streaming = L.phase === "model";
+    r.streamTitle.textContent = !streaming ? (L.phase === "tool" ? "Tool running in the jail" : "Not streaming")
+      : { reasoning: "Streaming now: reasoning", text: "Streaming now: answer", tool: "Streaming now: tool call" }[L.tail_kind] || "Waiting for the first token";
+    const stick = r.stream.scrollHeight - r.stream.scrollTop - r.stream.clientHeight < 30;
+    r.stream.textContent = streaming ? (L.tail || "…") : L.phase === "tool" ? `${L.tool.name}  ${L.tool.arg || ""}` : "";
+    if (stick) r.stream.scrollTop = r.stream.scrollHeight;
+    const rows = L.turns.map((t) => ({ label: "turn " + t.step, model: t.model_s, tools: t.tools, note: `${tok(t.in)} in / ${tok(t.out)} out` }));
+    if (L.phase === "model") rows.push({ label: "turn " + L.step, model: x.now - L.since, tools: [], note: "in progress" });
+    else if (L.phase === "tool" && rows.length) rows[rows.length - 1].tools = rows[rows.length - 1].tools.concat([{ name: L.tool.name, s: x.now - L.since }]);
+    const max = Math.max(1, ...rows.map((t) => t.model + t.tools.reduce((s2, u) => s2 + u.s, 0)));
+    r.turns.replaceChildren(...rows.flatMap((t) => [el("span.muted", { text: t.label }),
+      el("span.bars", {}, el("i", { style: `width:${Math.max(2, (t.model / max) * 300)}px`, title: "model " + dur(t.model) }),
+        t.tools.map((u) => el("i.tool", { style: `width:${Math.max(2, (u.s / max) * 300)}px`, title: `${u.name} ${dur(u.s)}` })),
+        el("span", { text: `model ${dur(t.model)}` + (t.tools.length ? " · tools " + dur(t.tools.reduce((s2, u) => s2 + u.s, 0)) : "") + " · " + t.note }))]));
+    if (x.transcript.length !== entries) { entries = x.transcript.length; r.script.replaceChildren(...(entries ? renderTurns(x.model, x.transcript) : [el("p.muted", { text: "Nothing yet." })])); }
+  };
+  paint(a);
+  S.liveTimer = setInterval(async () => {
+    if (!$("d-view").open) return clearInterval(S.liveTimer);
+    try {
+      const x = await api("/attempts/" + aid);
+      if (x.status !== "running" || !x.live) { clearInterval(S.liveTimer); return viewAttempt(aid); }
+      paint(x);
+    } catch (e) { /* keep the last view; the poll banner reports connection loss */ }
+  }, 1000);
+}
+$("d-view").addEventListener("close", () => clearInterval(S.liveTimer));
 
 loadRuns().catch((e) => { $("banner").hidden = false; $("banner").textContent = e.message; });
 </script>

@@ -69,7 +69,10 @@ class App:
             raise ApiError(404, f"no such run: {rid}")
         driving = self.driving(rid)
         running = om.attempts.find({"run": rid, "status": "running"}, order="started") if driving else []
+        live = om.db.kv(f"live:{rid}")
         for a in running:
+            state = live.get(a["id"]) or {}
+            a["live"] = {k: v for k, v in state.items() if k != "recent"}  # the transcript is fetched on demand
             rows = om.db.execute(
                 "SELECT body FROM events WHERE run=? AND kind='step' AND json_extract(body,'$.job')=? "
                 "ORDER BY seq DESC LIMIT 1", (rid, a["id"]))
@@ -91,7 +94,7 @@ class App:
             rows = om.db.execute("SELECT seq, ts, kind, body FROM events WHERE run=? ORDER BY seq DESC LIMIT 400", (rid,))[::-1]
         events = [{"seq": s, "ts": t, "kind": k, "msg": json.loads(b).get("msg", k)} for s, t, k, b in rows]
         run["driving"] = driving
-        return {"run": run, "root": tree.root["id"], "goals": goals, "strategies": list(tree.strats.values()),
+        return {"now": time.time(), "run": run, "root": tree.root["id"], "goals": goals, "strategies": list(tree.strats.values()),
                 "running": running, "events": events, "models": list(om.brains), "limits": om.cfg.search,
                 "roles": om.cfg["roles"]}
 
@@ -112,6 +115,11 @@ class App:
         out = {k: a.get(k) for k in ("id", "kind", "node", "model", "status", "started", "steps", "seconds",
                                      "usage", "error", "result", "lean_ok", "lean_log")}
         out["transcript"] = []
+        out["live"] = None
+        if a["status"] == "running":
+            out["live"] = self.om.db.kv(f"live:{a['run']}").get(aid)
+            out["transcript"] = (out["live"] or {}).get("recent", [])
+            out["now"] = time.time()
         if a.get("transcript"):
             for e in self.om.cas.get_json(a["transcript"]):
                 if e["kind"] == "system":

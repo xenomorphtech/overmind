@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from . import lean, roles
 from .agent import run_agent
 from .config import Config
+from .live import LiveTask
 from .models import Brain, build
 from .sandbox import Jail, Toolchain
 from .store import VFS, DocDB, ObjectStore
@@ -190,19 +191,28 @@ class Overmind:
         res = JobResult(job)
         t0 = time.monotonic()
         jail = None
+        live = LiveTask(self.db.kv(f"live:{job.run}"), job.id, self.cfg.agent["max_steps"])
+
+        def on_event(kind, *a):
+            live.event(kind, *a)
+            if kind == "tool":
+                self.progress(job, live.s["step"], *a)
+
         try:
             jail = Jail(self.jail_root / job.id, self.toolchains, self.cfg["sandbox"]["network"])
             self.vfs.checkout(job.workspace, jail.work)
             ag = self.cfg.agent
             out = run_agent(self.brains[job.model], job.system, job.task, jail, job.schema, job.submit_check,
                             ag["max_steps"], ag["shell_timeout"], ag["max_shell_timeout"], ag["task_timeout"],
-                            lambda n, tool, arg: self.progress(job, n, tool, arg))
+                            on_event)
+            live.phase("finishing")
             res.result, res.error, res.usage, res.steps = out.result, out.error, out.usage, out.steps
             res.transcript = self.cas.put_json(out.transcript)
             res.out_tree = self.vfs.commit(jail.work)
             if job.kind == "prove" and job.formal and out.result and out.result["outcome"] == "proved":
                 source = self.vfs.read_text(res.out_tree, "Proof.lean")
                 if source:
+                    live.phase("lean")
                     res.lean_ok, res.lean_log = self.lean_check(job.id, source, job.formal)
                 else:
                     res.lean_ok, res.lean_log = False, "no Proof.lean was written"
@@ -211,6 +221,7 @@ class Overmind:
         finally:
             if jail:
                 jail.destroy()
+            live.close()
         res.seconds = time.monotonic() - t0
         return res
 
@@ -471,6 +482,7 @@ class Overmind:
             self.attempts.update(stale["id"], status="aborted")
         for c in self.commands.find({"run": rid, "status": "pending", "op": {"$in": ["pause", "stop"]}}):
             self.commands.update(c["id"], status="done")  # left over from before this start
+        self.db.execute("DELETE FROM kv WHERE ns=?", (f"live:{rid}",))  # telemetry of tasks that died with a driver
         self.runs.update(rid, status="running")
         self.emit(rid, "run_started", f"run {rid}: {' '.join(tree.root['statement'].split())[:120]}")
 

@@ -47,8 +47,10 @@ class Brain:
 
     name: str = "?"
 
-    def complete(self, system: str, messages: list[dict], tools: list[dict]) -> Reply:
-        """`tools` is a list of {"name", "description", "parameters": JSON schema}."""
+    def complete(self, system: str, messages: list[dict], tools: list[dict], on_progress=None) -> Reply:
+        """`tools` is a list of {"name", "description", "parameters": JSON schema}.
+        `on_progress(kind, text)` receives text as it streams: kind is "reasoning",
+        "text" or "tool" (tool-call arguments), or "reset" when a stream restarts."""
         raise NotImplementedError
 
 

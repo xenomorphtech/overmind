@@ -36,7 +36,7 @@ class OpenAIChat(Brain):
                 return val
         raise ModelError(f"model {self.name}: {var} is not set in the environment or {env_file}")
 
-    def complete(self, system, messages, tools):
+    def complete(self, system, messages, tools, on_progress=None):
         wire = [{"role": "system", "content": system}]
         for m in messages:
             if m["role"] == "user":
@@ -60,13 +60,15 @@ class OpenAIChat(Brain):
         last = None
         for attempt in range(3):  # a stream that stalls or breaks is retried from scratch
             try:
-                return self._stream(url, headers, body)
+                if on_progress and attempt:
+                    on_progress("reset", "")
+                return self._stream(url, headers, body, on_progress or (lambda kind, text: None))
             except (OSError, ValueError) as e:  # socket timeout, reset, truncated stream
                 last = ModelError(f"{self.name}: stream failed: {type(e).__name__}: {e}")
                 time.sleep(5 * (attempt + 1))
         raise last
 
-    def _stream(self, url: str, headers: dict, body: dict) -> Reply:
+    def _stream(self, url: str, headers: dict, body: dict, progress) -> Reply:
         """Read a streamed completion.  `idle_timeout` bounds the silence between
         chunks, so a hung connection is detected without capping thinking time."""
         text, calls, usage, finished = [], {}, {}, False
@@ -88,14 +90,18 @@ class OpenAIChat(Brain):
                 usage = ev.get("usage") or usage
                 for choice in ev.get("choices") or []:
                     delta = choice.get("delta") or {}
+                    if delta.get("reasoning_content"):
+                        progress("reasoning", delta["reasoning_content"])
                     if delta.get("content"):
                         text.append(delta["content"])
+                        progress("text", delta["content"])
                     for c in delta.get("tool_calls") or []:
                         slot = calls.setdefault(c.get("index", 0), {"id": None, "name": "", "arguments": ""})
                         fn = c.get("function") or {}
                         slot["id"] = c.get("id") or slot["id"]
                         slot["name"] += fn.get("name") or ""
                         slot["arguments"] += fn.get("arguments") or ""
+                        progress("tool", (fn.get("name") or "") + (fn.get("arguments") or ""))
                     if choice.get("finish_reason"):
                         finished = True
         if not finished:

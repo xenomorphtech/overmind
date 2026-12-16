@@ -90,6 +90,17 @@ class ServerTest(unittest.TestCase):
             time.sleep(0.02)
         self.assertTrue(snap["run"]["driving"])
         self.assertEqual(snap["running"][0]["node"], root)
+        for _ in range(200):  # live telemetry: the worker is inside a model turn
+            task = self.call(f"/api/runs/{rid}")[1]["running"][0]
+            if task["live"].get("phase") == "model":
+                break
+            time.sleep(0.02)
+        self.assertEqual((task["live"]["phase"], task["live"]["step"]), ("model", 2))
+        self.assertNotIn("recent", task["live"])
+        live = self.call(f"/api/attempts/{task['id']}")[1]
+        self.assertEqual(live["status"], "running")
+        self.assertEqual([t["kind"] for t in live["transcript"]], ["assistant", "tool"])  # turn 1 and its tool result
+        self.assertEqual(live["live"]["turns"][0]["tools"][0]["name"], "shell")
         self.assertEqual(self.call(f"/api/runs/{rid}/start", {})[0], 409)
 
         self.gate.set()
@@ -104,6 +115,7 @@ class ServerTest(unittest.TestCase):
         last = snap["events"][-1]["seq"]
         self.assertEqual(self.call(f"/api/runs/{rid}?after={last}")[1]["events"], [])
 
+        self.assertEqual(self.app.om.db.kv(f"live:{rid}").items(), [])  # telemetry is removed when tasks end
         attempts = self.call(f"/api/runs/{rid}/attempts?node={root}")[1]
         self.assertEqual([a["kind"] for a in attempts], ["prove", "verify", "verify"])
         detail = self.call(f"/api/attempts/{attempts[0]['id']}")[1]
