@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -70,6 +71,22 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.call("/api/runs", host="evil.example")[0], 403)
         self.assertEqual(self.call("/api/runs/nope")[0], 404)
         self.assertEqual(self.call("/api/runs", {"statement": " "})[0], 400)
+
+    def test_neon_review(self):
+        rid = self.call("/api/runs", {"statement": "Review this claim"})[1]["run"]
+        path = f"/api/runs/{rid}/neon"
+        self.assertEqual(self.call(path, {}, token=False)[0], 403)
+        self.assertEqual(self.call(path, {"effort": "unknown"})[0], 400)
+        self.assertEqual(self.call(path)[1]["state"], "idle")
+        with patch("overmind.neon.review", return_value="Found a gap") as review:
+            self.assertEqual(self.call(path, {"effort": "high"})[1]["state"], "running")
+            for _ in range(100):
+                result = self.call(path)[1]
+                if result["state"] != "running":
+                    break
+                time.sleep(.01)
+            self.assertEqual(result, {"state": "done", "effort": "high", "text": "Found a gap"})
+            review.assert_called_once_with(self.app.report(rid), "high")
 
     def test_create_start_steer_and_watch_a_run(self):
         models = self.call("/api/models")[1]

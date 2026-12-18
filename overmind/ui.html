@@ -186,6 +186,7 @@ dialog .err { color: var(--bad); margin-top: 8px; min-height: 1.2em; }
   <button id="b-pause" title="Finish tasks in flight, start no new ones">Pause</button>
   <button id="b-stop" class="danger" title="Stop now and abandon tasks in flight">Stop</button>
   <button id="b-report">Write-up</button>
+  <button id="b-neon">Neon review</button>
   <button id="b-delete" class="danger" title="Delete this run and everything recorded for it">Delete</button>
   <button id="b-new">New run</button>
   <form id="f-out" method="post" action="/logout" hidden><button>Sign out</button></form>
@@ -646,6 +647,7 @@ function drawHeader() {
   $("b-start").disabled = live || settled;
   $("b-start").textContent = r.status === "new" ? "Start" : "Resume";
   $("b-pause").disabled = !live; $("b-stop").disabled = !live;
+  $("b-report").disabled = $("b-neon").disabled = false;
   $("b-delete").disabled = live;
   $("b-delete").title = live ? "Stop the run before deleting it" : "Delete this run and everything recorded for it";
 }
@@ -677,7 +679,7 @@ async function loadRuns(pick) {
   const none = !runs.length;
   $("empty").hidden = !none;
   if (none) $("empty").replaceChildren(el("div", {}, el("p", { text: "No runs yet." }), el("button.primary", { text: "New run", onclick: () => $("b-new").click() })));
-  for (const id of ["b-start", "b-pause", "b-stop", "b-report", "b-delete"]) if (none) $(id).disabled = true;
+  for (const id of ["b-start", "b-pause", "b-stop", "b-report", "b-neon", "b-delete"]) if (none) $(id).disabled = true;
   if (none) { S.rid = null; S.snap = null; $("runchip").textContent = $("stats").textContent = ""; $("runchip").className = "chip";
     for (const id of ["nodes", "edges", "detail", "events"]) $(id).replaceChildren(); reconcile($("running"), []); }
   else if (S.rid && !runs.some((r) => r.id === S.rid)) openRun(runs[0].id);  // the open run was deleted
@@ -742,7 +744,7 @@ function teamWidget(box, models, init) {
   });
   box.replaceChildren(el("div.line", {}, el("span.who", { text: "Orchestrator" }), orch, orchEffort),
     el("div.line", {}, el("span.who", { text: "Sub-agents" }), subs),
-    el("div.hint", { text: "Nothing chosen in a row keeps the configured default for it. Pick different models for the two rows so that plans and proofs are checked by a different mind." }));
+    el("div.hint", { text: "For a Gemini 4 Neon review, choose Neon review after creating the run. Empty rows keep their defaults. Pick different models for the two rows so that plans and proofs are checked by a different mind." }));
   box._read = () => {
     const team = {};
     if (orch.value) team.orchestrator = { model: orch.value, effort: (orchEffort.querySelector("select") || {}).value || null };
@@ -833,6 +835,46 @@ function show(kids, copyText) {
   if (!$("d-view").open) $("d-view").showModal();
 }
 $("v-close").onclick = () => $("d-view").close();
+$("b-neon").onclick = () => {
+  const path = `/runs/${S.rid}/neon`;
+  const effort = el("select", {"aria-label": "Neon effort"}, ["low", "medium", "high", "xhigh"].map(
+    level => el("option", {value: level, text: "Gemini 4 Neon · " + level, selected: level === "medium"})));
+  const start = el("button.primary", {text: "Start review"});
+  const status = el("p.muted", {role: "status"});
+  const output = el("div.box", {style: "max-height:50vh", hidden: true});
+  const kids = [el("h2", {text: "Independent review"}), el("p", {
+    text: "Send the current write-up and goal context to Google via Antigravity. The verdict stays unchanged."}),
+    effort, " ", start, status, output];
+  show(kids);
+  const active = () => start.isConnected && $("d-view").open;
+  async function update(body) {
+    if (!active()) return;
+    start.disabled = effort.disabled = true;
+    try {
+      const r = await api(path, body);
+      if (!active()) return;
+      if (r.effort) effort.value = r.effort;
+      if (r.state === "running") {
+        output.hidden = true;
+        $("v-copy").hidden = true;
+        status.textContent = "Reviewing… You can close this window and return while the server is running.";
+        setTimeout(() => update(), 2000);
+        return;
+      }
+      status.textContent = r.state === "done" ? "Last review · " + r.effort + " effort · The run may have changed since review." :
+        r.state === "failed" ? r.text : "";
+      if (r.state === "done") {
+        output.hidden = false;
+        output.textContent = r.text;
+        start.textContent = "Review again";
+        show(kids, r.text);
+      }
+    } catch (e) { status.textContent = e.message; }
+    start.disabled = effort.disabled = false;
+  }
+  start.onclick = () => update({effort: effort.value});
+  update();
+};
 $("b-report").onclick = async () => {
   try { const r = await api(`/runs/${S.rid}/report`); show([el("h2", { text: "Write-up (Markdown)" }), el("div.box", { style: "max-height:65vh", text: r.markdown })], r.markdown); }
   catch (e) { alert(e.message); }

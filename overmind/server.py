@@ -27,6 +27,7 @@ from urllib.parse import parse_qs, urlparse
 from .auth import COOKIE, LOGIN_PAGE, SESSION_SECONDS, Auth
 from .config import Config
 from .orchestrator import Overmind
+from . import neon
 from .report import report
 from .tree import PROVED, Tree
 
@@ -46,6 +47,8 @@ class App:
         self.cfg = cfg
         self.factory = factory or (lambda: Overmind(cfg, echo=lambda line: None))
         self.om = self.factory()
+        self.reviews = {}
+        self.review_lock = threading.Lock()
         self.token = secrets.token_urlsafe(24)
         self.drivers: dict[str, threading.Thread] = {}
 
@@ -152,6 +155,34 @@ class App:
         return report(tree)
 
     # ---------------------------------------------------------------- writes
+    def review(self, rid: str, body: dict | None = None) -> dict:
+        with self.review_lock:
+            if not self.om.runs.get(rid):
+                raise ApiError(404, "Run not found")
+            if body is None:
+                return self.reviews.get(rid, {"state": "idle"})
+            effort = body.get("effort", "medium")
+            if effort not in neon.EFFORTS:
+                raise ApiError(400, "Invalid Neon effort")
+            if any(r["state"] == "running" for r in self.reviews.values()):
+                raise ApiError(409, "A Neon review is already running. Try again when it finishes.")
+            document = self.report(rid)
+            pending = {"state": "running", "effort": effort}
+
+            def work():
+                try:
+                    result = {"state": "done", "text": neon.review(document, effort)}
+                except Exception as exc:
+                    result = {"state": "failed", "text": str(exc) if isinstance(exc, RuntimeError)
+                              else "Review failed. Check agy installation and login, then retry."}
+                with self.review_lock:
+                    if self.reviews.get(rid) is pending:
+                        self.reviews[rid] = {**result, "effort": effort}
+
+            self.reviews[rid] = pending
+            threading.Thread(target=work, daemon=True).start()
+            return pending
+
     def new_run(self, body: dict) -> dict:
         statement = str(body.get("statement", "")).strip()
         if not statement:
@@ -168,6 +199,8 @@ class App:
         except RuntimeError as e:
             raise ApiError(409, str(e)) from None
         self.drivers.pop(rid, None)
+        with self.review_lock:
+            self.reviews.pop(rid, None)
         return {"deleted": rid}
 
     def start(self, rid: str, body: dict) -> dict:
@@ -329,6 +362,10 @@ def make_handler(app: App, allowed_hosts: set[str], auth: Auth | None = None, be
                         out = app.models()
                     case ("GET", "runs", rid):
                         out = app.snapshot(rid, int(q.get("after", 0)))
+                    case ("GET", "runs", rid, "neon"):
+                        out = app.review(rid)
+                    case ("POST", "runs", rid, "neon"):
+                        out = app.review(rid, body)
                     case ("GET", "runs", rid, "report"):
                         out = {"markdown": app.report(rid)}
                     case ("GET", "runs", rid, "attempts"):
