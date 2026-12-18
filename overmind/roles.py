@@ -74,7 +74,7 @@ Verdict:
 For each issue say where it is and why, precisely enough for the author to act on it.
 """
 
-ORCHESTRATOR = COMMON + """
+PLANNING_TASK = """
 ROLE: ORCHESTRATOR. You direct the attack on the goal in GOAL.md. You do not prove it yourself: you decide how
 the work is divided among sub-agents (other models, each alone in its own sandbox) and you are called again
 when their results are in. notes/, if present, holds what is known so far: findings from explorations you
@@ -102,6 +102,8 @@ Requirements for a decomposition:
 - Put the difficulty where it belongs: the glue should be routine and the subgoals should carry the content.
 - Rate each subgoal's difficulty 1 (routine) to 10 (research-level) and your confidence in the strategy.
 """
+
+ORCHESTRATOR = COMMON + PLANNING_TASK
 
 ORCHESTRATOR_EXPLORE = """"explore" - you do not yet know enough to commit to a decomposition. Order up to {n} exploration subtasks,
   run in parallel by independent sub-agents; their findings come back to you in notes/ and you decide again.

@@ -733,18 +733,22 @@ function teamWidget(box, models, init) {
   const orch = el("select", { "aria-label": "Orchestrator model" }, el("option", { value: "", text: "configured default" }),
     models.map((m) => el("option", { value: m.name, text: `${m.name} (${m.model})`, selected: m.name === (init.orchestrator || {}).model })));
   const orchEffort = el("span");
-  const paint = () => orchEffort.replaceChildren(effortSelect(byName[orch.value], (init.orchestrator || {}).effort));
+  const notice = el("div.hint", {text: "Neon sends the goal and planning notes to Google via Antigravity. Workers still use the models selected below."});
+  const paint = () => {
+    notice.hidden = !byName[orch.value]?.planner_only;
+    orchEffort.replaceChildren(effortSelect(byName[orch.value], (init.orchestrator || {}).effort));
+  };
   orch.onchange = paint; paint();
   const picked = Object.fromEntries((init.subagents || []).map((x) => [x.model, x]));
-  const subs = models.map((m) => {
+  const subs = models.filter(m => !m.planner_only).map((m) => {
     const box2 = el("input", { type: "checkbox", value: m.name, checked: m.name in picked });
     const eff = el("span", { hidden: !(m.name in picked) }, effortSelect(m, (picked[m.name] || {}).effort));
     box2.onchange = () => (eff.hidden = !box2.checked);
     return el("span.sub", {}, el("label.inline", { style: "margin:0" }, box2, m.name), eff);
   });
-  box.replaceChildren(el("div.line", {}, el("span.who", { text: "Orchestrator" }), orch, orchEffort),
+  box.replaceChildren(el("div.line", {}, el("span.who", { text: "Orchestrator" }), orch, orchEffort), notice,
     el("div.line", {}, el("span.who", { text: "Sub-agents" }), subs),
-    el("div.hint", { text: "For a Gemini 4 Neon review, choose Neon review after creating the run. Empty rows keep their defaults. Pick different models for the two rows so that plans and proofs are checked by a different mind." }));
+    el("div.hint", { text: "Empty rows keep their defaults. Pick different models for the two rows so that plans and proofs are checked by a different mind." }));
   box._read = () => {
     const team = {};
     if (orch.value) team.orchestrator = { model: orch.value, effort: (orchEffort.querySelector("select") || {}).value || null };

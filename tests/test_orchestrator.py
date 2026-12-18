@@ -1,6 +1,9 @@
 """End-to-end runs of the orchestrator with scripted models in real jails."""
 
 import copy
+import json
+import subprocess
+from unittest.mock import patch
 import shutil
 import tempfile
 import threading
@@ -332,6 +335,30 @@ class OrchestratorTest(unittest.TestCase):
         root = om.tree(rid).root
         self.assertTrue(root["direct_ok"])
         self.assertEqual(root["proof"]["via"], "direct")
+
+    def test_neon_delegates_to_workers(self):
+        om = self.make(lambda role, view: proved() if role == "PROVER" else ACCEPT, orchestrate_first=True)
+        with patch.object(om, "neon_available", return_value=True):
+            rid = om.new_run("ROOT CLAIM", team={"orchestrator": {"model": "neon", "effort": "high"},
+                                                 "subagents": [{"model": "m1"}]})
+        def delegate(command, cwd, **kwargs):
+            self.assertIn("gemini-4-neon-high", command)
+            self.assertIn("ROOT CLAIM", Path(cwd, "GOAL.md").read_text())
+            decision = plan(("split", 0.9, [("TEAM LEMMA", [])]))["submit"]
+            return subprocess.CompletedProcess(command, 0, json.dumps({"status": "SUCCESS",
+                                                                       "structured_output": decision}))
+
+        original = subprocess.run
+        def dispatch(command, *args, **kwargs):
+            if command[0] == "agy":
+                return delegate(command, **kwargs)
+            return original(command, *args, **kwargs)
+
+        with patch("overmind.neon.subprocess.run", side_effect=dispatch):
+            self.assertEqual(om.run(rid), "proved")
+        attempts = om.attempts.find({"run": rid})
+        self.assertEqual({(a["kind"], a["model"]) for a in attempts},
+                         {("plan", "neon"), ("glue", "m1"), ("prove", "m1"), ("verify", "m1")})
 
     def test_chosen_team_and_efforts_are_respected_and_inherited(self):
         def policy(role, view):

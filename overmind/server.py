@@ -104,8 +104,12 @@ class App:
     def models(self) -> list[dict]:
         """Configured models, with the thinking-effort levels each accepts (if any)."""
         cfg = self.om.cfg["models"]
-        return [{"name": n, "model": cfg.get(n, {}).get("model", n), "efforts": list(b.efforts),
+        models = [{"name": n, "model": cfg.get(n, {}).get("model", n), "efforts": list(b.efforts),
                  "default_effort": b.default_effort} for n, b in self.om.brains.items()]
+        if self.om.neon_available():
+            models.append({"name": "neon", "model": "Gemini 4 Neon", "efforts": list(neon.EFFORTS),
+                           "default_effort": "medium", "planner_only": True})
+        return models
 
     def attempts(self, rid: str, node: str) -> list[dict]:
         tree = Tree(self.om.db, rid, self.om.cfg.search, readonly=True)

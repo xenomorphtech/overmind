@@ -32,17 +32,25 @@ python3 -m overmind doctor
 
 `doctor` checks the jail's isolation, each toolchain inside a jail, and each model.
 
-## Optional Gemini 4 Neon review
+## Optional Gemini 4 Neon planning and review
 
 Sign in to the official Antigravity CLI with `agy login` and check `agy models`
 for Gemini 4 Neon. Use your own Google AI Ultra account on a personal installation.
 
 ```sh
+python3 -m overmind run "..." --orchestrator neon:high --subagents glm,codex
 python3 -m overmind neon-review RUN_ID
 python3 -m overmind neon-review --file proof.md --effort high
 ```
 
-This sends the report (including goal context) or selected file to Google for
+With `agy` on the server PATH, select **Gemini 4 Neon** under **Orchestrator**
+in the dashboard. Each planning task sends the goal and planning notes to Google
+via the official agent in a temporary workspace. It can delegate the goal, order
+explorations or propose a split. Overmind validates the plan and schedules the
+selected workers. Neon effort defaults to medium. Planning uses the task timeout
+and counts as a job. Its tokens are excluded from the dashboard totals.
+
+The separate `neon-review` command sends the report (including goal context) or selected file to Google for
 an independent mathematical review. Use trusted inputs you can share. The command
 runs `agy` with its own sandbox and settings in a temporary directory outside
 Overmind's worker jails. It prints feedback without changing the run's verdict.

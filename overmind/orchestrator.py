@@ -17,7 +17,7 @@ import time
 import traceback
 from dataclasses import dataclass, field
 
-from . import lean, roles
+from . import lean, neon, roles
 from .agent import run_agent
 from .config import Config
 from .live import LiveTask
@@ -87,6 +87,9 @@ class Overmind:
                 Jail(d).destroy()
 
     # ------------------------------------------------------------ runs
+    def neon_available(self) -> bool:
+        return "neon" not in self.brains and shutil.which("agy") is not None
+
     def team(self, team: dict | None) -> tuple[dict, dict]:
         """Turn a team choice into a goal's (models, efforts).
 
@@ -98,8 +101,12 @@ class Overmind:
         models, efforts = {}, {}
         team = team or {}
 
-        def check(entry: dict) -> tuple[str, str | None]:
+        def check(entry: dict, planner=False) -> tuple[str, str | None]:
             name, effort = entry.get("model"), entry.get("effort") or None
+            if planner and name == "neon" and self.neon_available():
+                if effort and effort not in neon.EFFORTS:
+                    raise ValueError(f"Invalid Neon effort {effort!r}")
+                return name, effort or "medium"
             if name not in self.brains:
                 raise ValueError(f"unknown model {name!r}")
             if effort and effort not in self.brains[name].efforts:
@@ -109,7 +116,7 @@ class Overmind:
             return name, effort
 
         if team.get("orchestrator"):
-            name, effort = check(team["orchestrator"])
+            name, effort = check(team["orchestrator"], planner=True)
             models["planner"] = [name]
             if effort:
                 efforts["planner"] = {name: effort}
@@ -175,7 +182,7 @@ class Overmind:
         history, so different goals -- and successive attempts on one goal -- go to
         different models; models in `avoid` (e.g. the author) are used last."""
         roster = goal["models"].get(role) or self.cfg["roles"].get(role) or list(self.brains)
-        roster = [m for m in roster if m in self.brains]
+        roster = [m for m in roster if m in self.brains or (role == "planner" and m == "neon")]
         if not roster:
             raise RuntimeError(f"no model configured for role '{role}'")
         k = (goal["seq"] + goal["direct_attempts"] + goal["expansions"]) % len(roster)
@@ -279,9 +286,13 @@ class Overmind:
             jail = Jail(self.jail_root / job.id, self.toolchains, self.cfg["sandbox"]["network"])
             self.vfs.checkout(job.workspace, jail.work)
             ag = self.cfg.agent
-            out = run_agent(self.brains[job.model], job.system, job.task, jail, job.schema, job.submit_check,
-                            ag["max_steps"], ag["shell_timeout"], ag["max_shell_timeout"], ag["task_timeout"],
-                            on_event, job.effort)
+            if job.kind == "plan" and job.model == "neon" and job.model not in self.brains:
+                live.phase("planning")
+                out = neon.plan(job, jail.work, ag["task_timeout"])
+            else:
+                out = run_agent(self.brains[job.model], job.system, job.task, jail, job.schema, job.submit_check,
+                                ag["max_steps"], ag["shell_timeout"], ag["max_shell_timeout"], ag["task_timeout"],
+                                on_event, job.effort)
             live.phase("finishing")
             res.result, res.error, res.usage, res.steps = out.result, out.error, out.usage, out.steps
             res.transcript = self.cas.put_json(out.transcript)

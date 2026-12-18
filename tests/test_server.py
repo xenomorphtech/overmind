@@ -88,7 +88,23 @@ class ServerTest(unittest.TestCase):
             self.assertEqual(result, {"state": "done", "effort": "high", "text": "Found a gap"})
             review.assert_called_once_with(self.app.report(rid), "high")
 
-    def test_create_start_steer_and_watch_a_run(self):
+    @patch("overmind.orchestrator.Overmind.neon_available", return_value=True)
+    def test_neon_planner(self, available):
+        model = self.call("/api/models")[1][-1]
+        self.assertTrue(model["planner_only"])
+        self.assertEqual(model["name"], "neon")
+        self.assertEqual(model["efforts"], ["low", "medium", "high", "xhigh"])
+        body = {"statement": "Test", "team": {"subagents": [{"model": "neon"}]}}
+        self.assertEqual(self.call("/api/runs", body)[0], 400)
+        body["team"] = {"orchestrator": {"model": "neon", "effort": "bad"}}
+        self.assertEqual(self.call("/api/runs", body)[0], 400)
+        body["team"]["orchestrator"].pop("effort")
+        rid = self.call("/api/runs", body)[1]["run"]
+        goal = self.call(f"/api/runs/{rid}")[1]["goals"][0]
+        self.assertEqual(goal["efforts"]["planner"], {"neon": "medium"})
+
+    @patch("overmind.orchestrator.Overmind.neon_available", return_value=False)
+    def test_create_start_steer_and_watch_a_run(self, available):
         models = self.call("/api/models")[1]
         self.assertEqual([(m["name"], m["efforts"]) for m in models], [("m1", ["low", "high"]), ("m2", ["low", "high"])])
         bad = {"statement": "X", "team": {"orchestrator": {"model": "m1", "effort": "absurd"}}}
