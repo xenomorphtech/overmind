@@ -32,6 +32,26 @@ python3 -m overmind doctor
 
 `doctor` checks the jail's isolation, each toolchain inside a jail, and each model.
 
+## Optional Gemini 4 Neon review
+
+Sign in to the official Antigravity CLI with `agy login` and check `agy models`
+for Gemini 4 Neon. Use your own Google AI Ultra account on a personal installation.
+
+```sh
+python3 -m overmind neon-review RUN_ID
+python3 -m overmind neon-review --file proof.md --effort high
+```
+
+This sends the report (including goal context) or selected file to Google for
+an independent mathematical review. Use trusted inputs you can share. The command
+runs `agy` with its own sandbox and settings in a temporary directory outside
+Overmind's worker jails. It prints feedback without changing the run's verdict.
+Effort defaults to medium and also supports low, high and xhigh.
+
+[Google's terms](https://antigravity.google/terms/) permit calling the official
+CLI as a subagent. OAuth stays inside Antigravity. Overmind does not expose Neon
+as a general inference backend. [Gemini CLI consumer sign-in ended June 18, 2026](https://developers.google.com/gemini-code-assist/docs/deprecations/code-assist-individuals).
+
 ## Use
 
 ```sh
