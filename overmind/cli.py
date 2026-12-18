@@ -207,7 +207,8 @@ def cmd_run(args) -> int:
                 raise SystemExit(f"unknown model {n!r}")
     om = Overmind(cfg, verbose=args.verbose)
     rid = om.new_run(statement.strip(), context, formal, models, args.difficulty, args.plan_first,
-                     _parse_team(args.orchestrator, args.subagents))
+                     _parse_team(args.orchestrator, args.subagents), requirement=args.requirement,
+                     parallelism=args.parallelism, evidence=Path(args.evidence).read_text() if args.evidence else "")
     return _drive(om, rid, args)
 
 
@@ -407,6 +408,9 @@ def main(argv: list[str] | None = None) -> int:
                    help="the model that directs the run: splits goals, orders explorations (e.g. codex:high)")
     s.add_argument("--subagents", metavar="M[:EFFORT],...",
                    help="models the orchestrator's subtasks go to: provers, referees, explorers (e.g. glm,codex:medium)")
+    s.add_argument("--requirement", choices=("exact", "empirical"), default="exact")
+    s.add_argument("--evidence", help="UTF-8 snapshot for empirical tasks, up to 500 KB")
+    s.add_argument("--parallelism", type=int, help="maximum simultaneous jobs for this run")
     s.add_argument("--plan-first", action="store_true",
                    help="skip direct attempts on the root; decompose it immediately")
     budget(s)

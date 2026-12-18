@@ -6,6 +6,8 @@ from .tree import PROVED, REFUTED, Tree
 
 
 def report(tree: Tree) -> str:
+    if tree.requirement == "empirical":
+        return empirical_report(tree)
     root = tree.root
     out = [f"# {'Theorem' if root['status'] == PROVED else 'Goal'}\n", root["statement"].strip(), ""]
     if root["context"].strip():
@@ -66,3 +68,34 @@ def report(tree: Tree) -> str:
 
     write(root["id"], 1)
     return "\n".join(out)
+
+def empirical_report(tree: Tree) -> str:
+    """Present only the accepted route, with provenance and no theorem claim."""
+    root = tree.root
+    lines = ["# Empirical result", root["statement"], root["context"]]
+    if root["status"] != PROVED:
+        lines += ["No accepted result yet.", "```\n" + tree.render() + "\n```"]
+        for note in root["notes"]:
+            if note["kind"] in ("insight", "finding"):
+                lines += ["### Unreviewed finding", note["text"]]
+    else:
+        lines.append("Accepted by model reviewers within the documented scope.")
+        seen = set()
+
+        def visit(goal):
+            if goal["id"] in seen:
+                return
+            seen.add(goal["id"])
+            proof = goal["proof"]
+            if proof["via"] == "strategy":
+                strategy = tree.strats[proof["strategy"]]
+                for child in strategy["subgoals"]:
+                    visit(tree.goals[child])
+                lines.extend(["## " + strategy["title"], strategy["glue"]])
+            else:
+                if goal != root:
+                    lines.append("## " + goal["statement"])
+                lines.extend([proof["text"], "Reviewed by " + ", ".join(proof["referees"])])
+
+        visit(root)
+    return "\n\n".join(line.strip() for line in lines if line.strip()) + "\n"

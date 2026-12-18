@@ -17,7 +17,7 @@ import time
 import traceback
 from dataclasses import dataclass, field
 
-from . import lean, neon, roles
+from . import empirical, lean, neon, roles
 from .agent import run_agent
 from .config import Config
 from .live import LiveTask
@@ -44,6 +44,7 @@ class Job:
     formal: str | None = None
     effort: str | None = None  # thinking effort, for models that take one
     ref: str | None = None  # the exploration this job answers
+    requirement: str = "exact"
 
 
 @dataclass
@@ -130,11 +131,25 @@ class Overmind:
 
     def new_run(self, statement: str, context: str = "", formal: str | None = None,
                 models: dict | None = None, difficulty: int = 6, plan_first: bool = False,
-                team: dict | None = None) -> str:
+                team: dict | None = None, *, requirement: str = "exact", parallelism: int | None = None,
+                evidence: str = "") -> str:
+        if requirement not in ("exact", "empirical"):
+            raise ValueError("Choose exact or empirical")
+        if formal and requirement == "empirical":
+            raise ValueError("Lean statements require exact mode")
+        limit = self.cfg.search["workers"]
+        if parallelism is not None and (type(parallelism) is not int or not 1 <= parallelism <= limit):
+            raise ValueError(f"Parallel jobs must be between 1 and {limit}")
+        if not isinstance(evidence, str) or len(evidence.encode()) > 500_000:
+            raise ValueError("Evidence must be UTF-8 text up to 500 KB")
+        if evidence and requirement != "empirical":
+            raise ValueError("Evidence snapshots require empirical mode")
+        snapshot = self.vfs.write(self.vfs.empty(), "evidence.txt", evidence) if evidence else None
         team_models, efforts = self.team(team)
         models = {**(models or {}), **team_models}
         rid = new_id("r")
         self.runs.insert({"id": rid, "statement": statement, "status": "new", "created": time.time(),
+                          "requirement": requirement, "parallelism": parallelism, "evidence": snapshot,
                           "jobs": 0, "tokens": {"input": 0, "output": 0}, "team": team or {}})
         tree = Tree(self.db, rid, self.cfg.search)
         root, _ = tree.add_goal(statement, context, formal, [], 0, difficulty, models, efforts)
@@ -216,6 +231,8 @@ class Overmind:
         if any(v["verdict"] == "reject" for v in verdicts):
             return "reject", verdicts, who
         if len(verdicts) < self.cfg.search["verifiers"]:
+            if results and all(r.result for r in results):
+                return "retry", verdicts, who  # a partial panel at the job budget boundary
             item["review_failures"] = item.get("review_failures", 0) + 1
             if item["review_failures"] < 2:
                 return "retry", verdicts, who
@@ -224,19 +241,42 @@ class Overmind:
         return "accept", verdicts, who
 
     # ------------------------------------------------------------ job creation
+    def assignments(self, tree: Tree, a: Action) -> list[tuple[str, str | None]]:
+        """One model and optional exploration ID per job. Pure so the UI can preview the same frontier."""
+        g, s = tree.goals[a.goal], self.cfg.search
+        if a.kind == "prove":
+            models = self.pick("prover", g)
+        elif a.kind == "plan":
+            roster = g["models"].get("planner") or self.cfg["roles"]["planner"] or self.brains
+            models = self.pick("planner", g, min(s["planners"], len(roster)))
+        elif a.kind == "explore":
+            pending = tree.pending_explorations(g)
+            return list(zip(self.pick("explorer", g, len(pending)), (x["id"] for x in pending)))
+        else:
+            item = g["candidate"] if a.kind == "verify" else tree.strats[a.strategy]
+            models = self.referees(g, item, item["author"])
+        return [(m, None) for m in models]
+
     def make_jobs(self, tree: Tree, a: Action) -> list[Job]:
         g = tree.goals[a.goal]
         batch = new_id("b")
+        assignments = self.assignments(tree, a)
         s = self.cfg.search
 
         def job(kind, model, system, workspace, schema, check=None, formal=None, ref=None):
+            if tree.requirement == "empirical":
+                system = empirical.task(kind, schema, self.software, tree.evidence, self.cfg["sandbox"]["network"])
+                if tree.evidence:
+                    workspace = self.vfs.merge(workspace, tree.evidence)
+                if kind == "prove":
+                    schema, check = empirical.SCHEMA, empirical.check
             return Job(new_id("a"), kind, tree.run, batch, g["id"], model, system,
                        "Your task is in /work/GOAL.md. Begin.", workspace, schema, check, formal,
-                       self.effort(g, kind, model), ref)
+                       self.effort(g, kind, model), ref, tree.requirement)
 
         if a.kind == "prove":
             system = roles.PROVER.format(software=self.software, formal=roles.PROVER_FORMAL if g["formal"] else "")
-            model = self.pick("prover", g)[0]
+            model = assignments[0][0]
             return [job("prove", model, system, roles.prove_workspace(self.vfs, g), roles.PROVE_SCHEMA,
                         roles.prove_check(bool(g["formal"])), g["formal"])]
         if a.kind == "plan":
@@ -244,15 +284,14 @@ class Overmind:
             n = s["max_explorations"] if tree.can_explore(g) else 0
             system = roles.ORCHESTRATOR.format(software=self.software, k=s["max_strategies"],
                                                explore=roles.ORCHESTRATOR_EXPLORE.format(n=n) if n else "")
-            roster = g["models"].get("planner") or self.cfg["roles"]["planner"]
             return [job("plan", m, system, ws, roles.plan_schema(s["max_strategies"], n), roles.plan_check)
-                    for m in self.pick("planner", g, min(s["planners"], len(roster)))]
+                    for m, _ in assignments]
         if a.kind == "explore":
             system = roles.EXPLORER.format(software=self.software)
-            pending = tree.pending_explorations(g)
-            return [job("explore", m, system, roles.explore_workspace(self.vfs, g, x), roles.EXPLORE_SCHEMA,
-                        roles.explore_check, ref=x["id"])
-                    for x, m in zip(pending, self.pick("explorer", g, len(pending)))]
+            pending = {x["id"]: x for x in tree.pending_explorations(g)}
+            return [job("explore", m, system, roles.explore_workspace(self.vfs, g, pending[ref]), roles.EXPLORE_SCHEMA,
+                        roles.explore_check, ref=ref)
+                    for m, ref in assignments]
         if a.kind == "verify":
             cand = g["candidate"]
             refutation = cand["kind"] == "refutation"
@@ -261,13 +300,13 @@ class Overmind:
                                            what="counterexample" if refutation else "proof")
             ws = roles.verify_workspace(self.vfs, g)
             return [job("verify", m, system, ws, roles.VERIFY_SCHEMA, roles.verify_check)
-                    for m in self.referees(g, cand, cand["author"])]
+                    for m, _ in assignments]
         if a.kind == "glue":
             st = tree.strats[a.strategy]
             ws = roles.glue_workspace(self.vfs, g, st, [tree.goals[c]["statement"] for c in st["subgoals"]])
             system = roles.VERIFIER.format(software=self.software, artifact="proof.md", what="proof")
             return [job("glue", m, system, ws, roles.VERIFY_SCHEMA, roles.verify_check)
-                    for m in self.referees(g, st, st["author"])]
+                    for m, _ in assignments]
         raise ValueError(a.kind)
 
     # ------------------------------------------------------------ job execution (worker thread)
@@ -380,6 +419,8 @@ class Overmind:
             self.emit(rid, "candidate", f"  {g['id']} {model} claims a COUNTEREXAMPLE; sending to referees")
             return
         text = self.vfs.read_text(r.out_tree, "proof.md") or ""
+        if tree.requirement == "empirical":
+            text += "".join(f"\n\n**{field.title()}**\n\n{r.result[field]}" for field in empirical.FIELDS)
         if g["formal"]:
             source = self.vfs.read_text(r.out_tree, "Proof.lean") or ""
             if r.lean_ok:
@@ -395,7 +436,7 @@ class Overmind:
                 g["last_proof"], g["repairable"] = (f"```lean\n{source}\n```" if source else None), bool(source)
                 return
         g["candidate"] = {"kind": "proof", "author": model, "attempt": r.job.id, "tree": r.out_tree, "text": text}
-        self.emit(rid, "candidate", f"  {g['id']} {model} submitted a proof; sending to referees")
+        self.emit(rid, "candidate", f"  {g['id']} {model} submitted a result for review")
 
     def apply_verify(self, tree: Tree, g: dict, decision: str, verdicts: list[dict], referees: list[str]) -> None:
         rid, cand = tree.run, g["candidate"]
@@ -415,7 +456,8 @@ class Overmind:
                 g["status"] = PROVED
                 g["proof"] = {"via": "direct", "trust": "reviewed", "author": cand["author"],
                               "attempt": cand["attempt"], "text": cand["text"], "referees": referees}
-                self.emit(rid, "proved", f"  {g['id']} PROVED by {cand['author']}, accepted by {who}")
+                label = "Empirical result" if tree.requirement == "empirical" else "Proof"
+                self.emit(rid, "proved", f"  {g['id']} {label} by {cand['author']}, accepted by {who}")
             else:
                 rejecting = [v for v in verdicts if v["verdict"] == "reject"]
                 g["direct_attempts"] += 1
@@ -642,22 +684,39 @@ class Overmind:
                 if control == "pause" and not pausing:
                     pausing = True
                     self.emit(rid, "pausing", "pausing: no new tasks; waiting for tasks in flight")
+                spent = pausing or started >= max_jobs or time.monotonic() > deadline
+                if spent:
+                    # Fold partial batches before pausing. Unstarted explorations
+                    # and missing referees are still eligible on resume.
+                    for key, b in list(batches.items()):
+                        if not b["waiting"]:
+                            del batches[key]
+                            busy.discard(b["action"].node)
+                            self.apply(tree, b["action"], b["results"])
                 for event, doc in tree.evaluate(busy):
                     self.on_change(tree, event, doc)
                 root = tree.root
                 if root["status"] != OPEN:
                     status = {PROVED: "proved", REFUTED: "refuted", DEAD: "failed"}[root["status"]]
                     break
-                spent = pausing or started >= max_jobs or time.monotonic() > deadline
-                if not spent:
-                    for a in tree.select(s["workers"] - sum(b["waiting"] for b in batches.values()), busy):
-                        jobs = self.make_jobs(tree, a)
-                        if started + len(jobs) > max_jobs and started:
-                            spent = True
+                # A tick admits individual jobs. A multi-job action keeps its node
+                # reserved until all its results can be folded together.
+                slots = min(tree.capacity - sum(b["waiting"] for b in batches.values()), max_jobs - started)
+                if not spent and slots > 0:
+                    reserved = sum(len(b["queue"]) for b in batches.values())
+                    for a in tree.select(max(0, slots - reserved), busy):
+                        if reserved >= slots:
                             break
+                        jobs = self.make_jobs(tree, a)
                         busy.add(a.node)
-                        batches[jobs[0].batch] = {"action": a, "waiting": len(jobs), "results": []}
-                        for j in jobs:
+                        batches[jobs[0].batch] = {"action": a, "waiting": 0, "queue": jobs, "results": []}
+                        reserved += len(jobs)
+                    for b in batches.values():
+                        a = b["action"]
+                        while slots and b["queue"]:
+                            j = b["queue"].pop(0)
+                            slots -= 1
+                            b["waiting"] += 1
                             started += 1
                             self.attempts.insert({"id": j.id, "run": rid, "goal": j.goal, "node": a.node, "kind": j.kind,
                                                   "model": j.model, "effort": j.effort, "ref": j.ref,
@@ -666,6 +725,10 @@ class Overmind:
                             self.emit(rid, "job_started", f"{j.kind:<7} {a.node} -> {j.model}"
                                       + (f" ({j.effort})" if j.effort else ""), job=j.id)
                             threading.Thread(target=lambda j=j: done.put(self.execute(j)), daemon=True).start()
+                    self.db.kv(f"live:{rid}").set("queued", [
+                        {"id": j.id, "goal": j.goal, "node": b["action"].node,
+                         "kind": j.kind, "model": j.model, "ref": j.ref}
+                        for b in batches.values() for j in b["queue"]])
                 if not batches:
                     if pausing:
                         self.emit(rid, "paused", "paused by operator")
@@ -690,13 +753,14 @@ class Overmind:
                 b = batches[r.job.batch]
                 b["results"].append(r)
                 b["waiting"] -= 1
-                if not b["waiting"]:
+                if not b["waiting"] and not b["queue"]:
                     del batches[r.job.batch]
                     busy.discard(b["action"].node)
                     self.apply(tree, b["action"], b["results"])
         except KeyboardInterrupt:
             self.emit(rid, "interrupted", "interrupted; resume the run to continue")
         finally:
+            self.db.kv(f"live:{rid}").delete("queued")
             # Tasks still in flight are abandoned: their threads are daemons and
             # their jails die with this process.
             for b in batches.values():
@@ -705,7 +769,8 @@ class Overmind:
                 self.attempts.update(stale["id"], status="aborted")
             shutil.rmtree(self.jail_root, ignore_errors=True)
         self.runs.update(rid, status=status, finished=time.time())
-        self.emit(rid, "run_" + status, f"run {rid} {status.upper()}"
+        label = "ACCEPTED" if status == "proved" and tree.requirement == "empirical" else status.upper()
+        self.emit(rid, "run_" + status, f"run {rid} {label}"
                   + (f" (trust: {tree.trust()})" if status == "proved" else ""))
         return status
 
@@ -715,6 +780,8 @@ class Overmind:
             return "FAILED " + (r.error or "").splitlines()[0][:120]
         res = r.result
         if "outcome" in res:
+            if r.job.requirement == "empirical" and res["outcome"] == "proved":
+                return "empirical result"
             return res["outcome"]
         if "verdict" in res:
             return res["verdict"]
@@ -731,8 +798,8 @@ class Overmind:
             tree.save(g)
             self.emit(rid, event, f"  strategy {doc['id']} is dead: {doc['why_dead'][:140]}")
         elif event == "strategy_proved":
-            self.emit(rid, event, f"  strategy {doc['id']} complete: all subgoals proved")
+            self.emit(rid, event, f"  strategy {doc['id']} complete: all subgoals accepted")
         elif event == "goal_proved":
-            self.emit(rid, event, f"  {doc['id']} PROVED by folding strategy {doc['proof']['strategy']}")
+            self.emit(rid, event, f"  {doc['id']} settled by strategy {doc['proof']['strategy']}")
         elif event == "goal_dead":
             self.emit(rid, event, f"  {doc['id']} abandoned: every option exhausted")

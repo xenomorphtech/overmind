@@ -50,6 +50,10 @@ class Tree:
     def __init__(self, db: DocDB, run: str, limits: dict, readonly: bool = False):
         """`readonly` trees never write: used by viewers while a driver owns the run."""
         self.db, self.run, self.limits, self.readonly = db, run, limits, readonly
+        settings = db.coll("runs").get(run) or {}
+        self.requirement = settings.get("requirement", "exact")
+        self.evidence = settings.get("evidence")
+        self.capacity = min(settings.get("parallelism") or limits["workers"], limits["workers"])
         self._goals, self._strats = db.coll("goals"), db.coll("strategies")
         self._memo = db.kv(f"transposition:{run}")
         self.goals = {g["id"]: g for g in self._goals.find({"run": run})}

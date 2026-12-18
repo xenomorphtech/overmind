@@ -84,7 +84,7 @@ header .spacer { flex: 1; }
 @media (prefers-reduced-motion: reduce) { .node.working::after { animation: none; } }
 #tools { position: absolute; right: 10px; top: 10px; display: flex; gap: 6px; }
 #legend { position: absolute; left: 10px; bottom: 10px; display: flex; gap: 6px; flex-wrap: wrap; font-size: 12px; }
-#empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); text-align: center; padding: 30px; }
+#empty:not([hidden]) { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); text-align: center; padding: 30px; }
 #banner { position: absolute; left: 50%; top: 10px; transform: translateX(-50%); background: var(--bad-bg);
   color: var(--bad); padding: 5px 12px; border-radius: 6px; font-weight: 600; }
 
@@ -113,8 +113,19 @@ footer.closed { height: auto; } footer.closed #events { display: none; }
 footer:not(.busy) { height: 190px; } footer.closed:not(.busy), footer.closed { height: auto; }
 #logbar { display: flex; align-items: center; gap: 10px; padding: 5px 14px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
 #logbar .grow { flex: 1; }
+#queues { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); border-bottom: 1px solid var(--line); }
+#queues[hidden], footer.closed #queues { display: none; }
+#queues section { min-width: 0; }
+#queues section + section { border-left: 1px solid var(--line); }
+#queues h3 { padding: 6px 14px 0; font-size: 12px; }
+#pending { display: grid; gap: 4px; padding: 7px 12px; max-height: 128px; overflow-y: auto; }
+#pending button { text-align: left; display: flex; gap: 8px; align-items: center; min-width: 0; }
+#pending button b { color: var(--warn); font-size: 12px; flex: none; }
+#pending button span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#running:empty::after { content: "No active jobs"; color: var(--muted); }
+#pending:empty::after { content: "No jobs waiting"; color: var(--muted); }
 #running { display: flex; gap: 8px; padding: 7px 14px; overflow-x: auto; border-bottom: 1px solid var(--line); flex: none; }
-#running:empty { display: none; }
+
 .tcard { flex: none; width: 300px; text-align: left; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--line);
   border-left: 4px solid var(--accent); background: var(--surface); display: grid; gap: 3px; font-size: 12.5px; }
 #live .tcard { width: 100%; }
@@ -199,7 +210,7 @@ dialog .err { color: var(--bad); margin-top: 8px; min-height: 1.2em; }
   <div id="tools"><button id="b-fit" title="Fit the tree to the view">Fit</button><button id="b-in" aria-label="Zoom in">+</button><button id="b-out" aria-label="Zoom out">−</button></div>
   <div id="legend">
     <span class="chip">○ open</span><span class="chip working">● working</span><span class="chip review">◇ in review</span>
-    <span class="chip proved">✓ proved</span><span class="chip refuted">✗ refuted</span><span class="chip">— abandoned</span>
+    <span class="chip proved" id="legend-success">✓ proved</span><span class="chip refuted">✗ refuted</span><span class="chip">— abandoned</span>
   </div>
 </section>
 
@@ -211,18 +222,35 @@ dialog .err { color: var(--bad); margin-top: 8px; min-height: 1.2em; }
     <span id="runcount" class="muted grow"></span>
     <label class="muted"><input type="checkbox" id="c-steps"> tool calls</label>
   </div>
-  <div id="running" aria-label="Tasks running now"></div>
+  <div id="queues" hidden>
+    <section><h3 id="active-count">Running</h3><div id="running" aria-label="Tasks running now"></div></section>
+    <section><h3 id="pending-count">Pending</h3><div id="pending" aria-label="Pending tasks"></div></section>
+  </div>
   <div id="events" role="log" aria-live="off"></div>
 </footer>
 
 <dialog id="d-new"><form method="dialog">
   <h2>New run</h2>
+  <label for="n-requirement">Requirement</label>
+  <select id="n-requirement">
+    <option value="exact">Exact · satisfy the full specification</option>
+    <option value="empirical">Empirical · report findings within documented coverage</option>
+  </select>
+  <div id="evidence-group" hidden>
+    <label for="n-evidence">Evidence snapshot (optional)</label>
+    <input type="file" id="n-evidence" accept=".txt,.csv,.json,.jsonl,.md,.tsv">
+    <div class="hint">UTF-8 text up to 500 KB. Workers are offline by default. The snapshot is stored with this run and shared with its selected models. Include source and observation dates.</div>
+  </div>
+  <label for="n-parallelism">Maximum parallel jobs</label>
+  <input type="number" min="1" id="n-parallelism" required>
   <label for="n-statement">Statement</label>
   <textarea id="n-statement" rows="4" required placeholder="A precise mathematical statement to prove or refute."></textarea>
   <label for="n-context">Context and definitions <span class="hint">(optional; every worker on this run sees it)</span></label>
   <textarea id="n-context" rows="3"></textarea>
+  <div id="formal-group">
   <label for="n-formal">Lean 4 proposition <span class="hint">(optional; a kernel-checked proof then settles the root)</span></label>
   <textarea id="n-formal" rows="2" placeholder="∀ n : ℕ, 2 ∣ n * (n + 1)"></textarea>
+  </div>
   <label>Team <span class="hint">(the orchestrator splits the work and orders explorations; sub-agents prove, referee and explore)</span></label>
   <div id="n-team" class="team"></div>
   <label for="n-difficulty">Difficulty guess, 1–10</label>
@@ -332,6 +360,7 @@ function phaseText(a) {
     return [`turn ${L.step}/${L.max_steps}`, what];
   }
   if (L.phase === "tool") return [`turn ${L.step}/${L.max_steps}`, `running ${L.tool.name}` + (L.tool.arg ? ": " + L.tool.arg : "")];
+  if (L.phase === "planning") return ["planning", "Antigravity"];
   if (L.phase === "lean") return ["checking", "Lean kernel check of the submitted proof"];
   if (L.phase === "finishing") return ["finishing", "saving the workspace"];
   return ["starting", "preparing the jail"];
@@ -350,6 +379,7 @@ function makeCard(a) {
   const r = {};
   const root = el("button.tcard", { onclick: () => { select(a.node); liveView(a.id); } },
     el("span.l1", {}, el("span.spin"), el("b", { text: a.model }), el("span", { text: KIND[a.kind] }), el("span.time", { "data-tick": a.started, title: "time since the task started" })),
+    el("span.l2", {text: a.title}),
     r.l2 = el("span.l2"),
     el("span.l3", {}, r.spark = el("span"), r.out = el("span"), r.plus = el("span.plus"), r.in = el("span.muted")),
     el("span.flowbar", {}, el("i")));
@@ -357,7 +387,7 @@ function makeCard(a) {
     const L = t.live || {}, [turn, what] = phaseText(t), est = streamTokens(L);
     root.dataset.phase = L.phase || "starting";
     root.classList.toggle("flow", L.phase === "model" && (S.rates[t.id] || []).slice(-2).some((x) => x > 0));
-    root.title = what + (t.last_step ? "\nlast tool call: " + t.last_step : "");
+    root.title = (t.title || "") + "\n" + what + (t.last_step ? "\nlast tool call: " + t.last_step : "");
     r.l2.replaceChildren(el("b", { text: turn }), " · " + what + " · ", el("span", { "data-tick": L.since || t.started }));
     r.spark.replaceChildren(sparkline(S.rates[t.id] || []));
     r.out.textContent = tok(L.tok_out || 0) + " out";
@@ -390,11 +420,12 @@ const KIND = { prove: "proving", plan: "orchestrating", explore: "exploring", ve
 function busyOn(id) { return (S.snap.running || []).filter((a) => a.node === id); }
 function goalState(g) {
   const busy = busyOn(g.id);
+  if (g.status === "proved" && S.snap.run.requirement === "empirical") return { cls: "proved", label: "✓ Accepted · empirical" };
   if (g.status === "proved") return { cls: "proved", label: "✓ Proved · " + (g.trust === "formal" ? "Lean-checked" : "model-reviewed") };
   if (g.status === "refuted") return { cls: "refuted", label: "✗ Refuted" };
   if (g.status === "dead") return { cls: "dead", label: "— Abandoned" };
   if (busy.length) return { cls: "working", label: "● " + KIND[busy[0].kind] + " · " + [...new Set(busy.map((a) => a.model))].join(", ") };
-  if (g.candidate) return { cls: "review", label: "◇ " + (g.candidate.kind === "proof" ? "Proof" : "Counterexample") + " awaiting review" };
+  if (g.candidate) return { cls: "review", label: "◇ " + (g.candidate.kind === "proof" ? "Submission" : "Counterexample") + " awaiting review" };
   return { cls: "open", label: "○ Open" + (g.pn != null && g.pn < 1e9 ? " · work " + g.pn : "") };
 }
 function stratState(s) {
@@ -541,6 +572,7 @@ function drawDetail() {
   if (!snap) return d.replaceChildren();
   const g = snap.goals.find((x) => x.id === S.sel), s = snap.strategies.find((x) => x.id === S.sel);
   const node = g || s;
+  const resultLabel = snap.run.requirement === "empirical" ? "Result" : "Proof";
   const key = JSON.stringify([node, busyOn(S.sel).map((a) => a.id), S.attempts, snap.run.driving]);
   if (key === S.detailKey) { drawRunningLines(); return; }
   S.detailKey = key;
@@ -560,16 +592,19 @@ function drawDetail() {
     out.push(el("div", { id: "live" }));
     if (g.status === "proved" && g.proof.via === "strategy") {
       const ws = snap.strategies.find((x) => x.id === g.proof.strategy);
-      out.push(...section("Proof", el("div", {}, "Follows from strategy ", link(ws.id, "“" + short(ws.title, 60) + "”"), " once its subgoals were proved.")));
+      out.push(...section(resultLabel, el("div", {}, "Follows from strategy ", link(ws.id, "“" + short(ws.title, 60) + "”"), " after its subgoals were accepted.")));
     } else if (g.status === "proved") {
-      out.push(...section("Proof", el("div.muted", { text: `by ${g.proof.author}; checked by ${g.proof.referees.join(", ")}` })),
-        g.proof.text ? fold("Proof text", g.proof.text, true) : null, g.proof.lean ? fold("Lean source", g.proof.lean, !g.proof.text) : null);
+      out.push(...section(resultLabel, el("div.muted", { text: `by ${g.proof.author}; checked by ${g.proof.referees.join(", ")}` })),
+        g.proof.text ? fold(resultLabel, g.proof.text, true) : null, g.proof.lean ? fold("Lean source", g.proof.lean, !g.proof.text) : null);
     }
     if (g.refutation) out.push(...section("Counterexample", el("div.muted", { text: `by ${g.refutation.author}; confirmed by ${g.refutation.referees.join(", ")}` }), fold("Text", g.refutation.text, true)));
-    if (g.candidate) out.push(...section(g.candidate.kind === "proof" ? "Proof awaiting review" : "Counterexample awaiting review",
+    if (g.candidate) out.push(...section(g.candidate.kind === "proof" ? resultLabel + " awaiting review" : "Counterexample awaiting review",
       el("div.muted", { text: "by " + g.candidate.author + ((g.candidate.referees || []).length ? "; accepted so far by " + g.candidate.referees.join(", ") : "") }), fold("Text", g.candidate.text, false)));
-    if (g.status === "open" && g.last_proof && !g.candidate) out.push(fold("Last rejected proof", g.last_proof, false));
-    const xs = g.explorations || [];
+    if (g.status === "open" && g.last_proof && !g.candidate) out.push(fold("Last rejected submission", g.last_proof, false));
+    const xs = (g.explorations || []).map(x => {
+      const current = snap.running.find(a => a.ref === x.id);
+      return current ? {...x, status: "running", model: current.model} : x;
+    });
     if (xs.length) out.push(...section("Explorations ordered by the orchestrator", el("ul.plain", {}, xs.map((x) =>
       el("li.note." + (x.status === "done" ? "hint" : x.status === "failed" ? "failed_strategy" : "review"), {},
         el("div.muted", { text: `${x.kind.replace("_", " ")} · ${x.status}` + (x.model ? " · " + x.model : "") + ` · asked by ${x.by}` }),
@@ -585,7 +620,7 @@ function drawDetail() {
         n.text.length > 320 ? fold(short(n.text, 110), n.text, false) : el("div.text", { text: n.text }))))));
     const L = snap.limits;
     out.push(...section("Budget and settings", el("dl.kv", {},
-      el("dt", { text: "Proof attempts" }), el("dd", { text: `${g.direct_attempts} of ${L.max_direct_attempts} used` }),
+      el("dt", { text: "Direct attempts" }), el("dd", { text: `${g.direct_attempts} of ${L.max_direct_attempts} used` }),
       el("dt", { text: "Planning rounds" }), el("dd", { text: `${g.expansions} of ${L.max_expansions} used` + (g.depth >= L.max_depth ? " (at maximum depth: cannot be split)" : "") }),
       el("dt", { text: "Difficulty" }), el("dd", { text: g.difficulty + " of 10" }),
       el("dt", { text: "Team" }), el("dd", { text: teamText(teamOf(g)) }),
@@ -637,11 +672,13 @@ function drawRunningLines() {
 function drawHeader() {
   const r = S.snap.run, live = r.driving;
   const state = live ? "working" : r.status;
+  $("legend-success").textContent = r.requirement === "empirical" ? "✓ accepted" : "✓ proved";
   $("runchip").className = "chip " + ({ proved: "proved", refuted: "refuted", failed: "rejected", working: "working" }[state] || "");
   $("runchip").textContent = { new: "not started", running: "interrupted", paused: "paused", failed: "failed: options exhausted", working: "working" }[state] || state;
   const run = S.snap.running || [], li = run.reduce((n, a) => n + ((a.live || {}).tok_in || 0), 0),
     lo = run.reduce((n, a) => n + ((a.live || {}).tok_out || 0) + streamTokens(a.live), 0);
-  $("stats").textContent = `${r.jobs} tasks done` + (run.length ? ` · ${run.length} running` : "")
+  if (state === "proved" && r.requirement === "empirical") $("runchip").textContent = "accepted";
+  $("stats").textContent = `${r.requirement} · ${r.jobs} tasks done` + (run.length ? ` · ${run.length} running` : "")
     + ` · ${tok(r.tokens.input + li)} in / ${tok(r.tokens.output + lo)} out tokens`;
   const settled = r.status === "proved" || r.status === "refuted";
   $("b-start").disabled = live || settled;
@@ -662,8 +699,19 @@ function drawLog(events) {
   if (stick) box.scrollTop = box.scrollHeight;
   const tasks = S.snap.running || [];
   reconcile($("running"), tasks);
-  $("log").classList.toggle("busy", tasks.length > 0);
-  $("runcount").textContent = tasks.length ? `${tasks.length} task${tasks.length > 1 ? "s" : ""} running · click one for its live view` : "";
+  const pending = S.snap.pending || [], cap = S.snap.run.parallelism;
+  $("log").classList.toggle("busy", !!(tasks.length || pending.length));
+  $("queues").hidden = !(tasks.length || pending.length);
+  $("active-count").textContent = "Running · " + tasks.length + " / " + cap;
+  $("pending-count").textContent = "Pending · " + pending.length;
+  $("runcount").textContent = tasks.length + " running · " + pending.length + " pending";
+  const key = JSON.stringify(pending);
+  if ($("pending").dataset.key !== key) {
+    $("pending").dataset.key = key;
+    $("pending").replaceChildren(...pending.map(a => el("button", {
+      title: a.title, onclick: () => select(a.node)
+    }, el("b", {text: a.kind + " · " + a.model}), el("span", {text: a.title}))));
+  }
 }
 $("c-steps").onchange = () => { const on = $("c-steps").checked; document.querySelectorAll('#events [data-kind="step"]').forEach((n) => (n.hidden = !on)); };
 $("b-log").onclick = () => { const closed = $("log").classList.toggle("closed"); $("b-log").textContent = closed ? "Activity ▸" : "Activity ▾"; $("b-log").setAttribute("aria-expanded", !closed); };
@@ -671,7 +719,7 @@ $("b-log").onclick = () => { const closed = $("log").classList.toggle("closed");
 /* ---------- polling ---------- */
 async function loadRuns(pick) {
   const runs = await api("/runs"), sel = $("runs");
-  sel.replaceChildren(...runs.map((r) => el("option", { value: r.id, text: `${short(r.statement, 70)}  ·  ${r.driving ? "working" : r.status}` })));
+  sel.replaceChildren(...runs.map((r) => el("option", { value: r.id, text: `${short(r.statement, 70)}  ·  ${r.driving ? "working" : r.requirement === "empirical" && r.status === "proved" ? "accepted" : r.status}` })));
   const [hashRun, hashTask] = location.hash.slice(1).split("/");  // #run or #run/task (deep link to a task view)
   if (hashTask && !S.rid) S.openTask = hashTask;
   const want = pick || S.rid || hashRun || (runs[0] && runs[0].id);
@@ -681,12 +729,12 @@ async function loadRuns(pick) {
   if (none) $("empty").replaceChildren(el("div", {}, el("p", { text: "No runs yet." }), el("button.primary", { text: "New run", onclick: () => $("b-new").click() })));
   for (const id of ["b-start", "b-pause", "b-stop", "b-report", "b-neon", "b-delete"]) if (none) $(id).disabled = true;
   if (none) { S.rid = null; S.snap = null; $("runchip").textContent = $("stats").textContent = ""; $("runchip").className = "chip";
-    for (const id of ["nodes", "edges", "detail", "events"]) $(id).replaceChildren(); reconcile($("running"), []); }
+    for (const id of ["nodes", "edges", "detail", "events"]) $(id).replaceChildren(); reconcile($("running"), []); $("queues").hidden = true; $("runcount").textContent = ""; }
   else if (S.rid && !runs.some((r) => r.id === S.rid)) openRun(runs[0].id);  // the open run was deleted
 }
 function openRun(rid) {
   S.rid = rid; S.snap = null; S.sel = null; S.seq = 0; S.treeKey = ""; S.detailKey = ""; S.fitted = false; S.attempts = null;
-  S.rates = {}; S.last = {}; reconcile($("running"), []);
+  S.rates = {}; S.last = {}; reconcile($("running"), []); $("queues").hidden = true; $("runcount").textContent = "";
   location.hash = rid;
   $("events").replaceChildren(); $("nodes").replaceChildren(); $("edges").replaceChildren(); $("detail").replaceChildren();
   poll();
@@ -785,11 +833,26 @@ async function command(body) {
   try { await api(`/runs/${S.rid}/command`, body); await poll(); }
   catch (e) { alert(e.message); }
 }
+$("n-requirement").onchange = () => {
+  const empirical = $("n-requirement").value === "empirical";
+  $("formal-group").hidden = empirical;
+  $("evidence-group").hidden = !empirical;
+  $("n-statement").placeholder = empirical ? "Describe the deliverable, time period and inclusion criteria." : "State the full problem.";
+};
 $("b-new").onclick = async () => {
-  try { teamWidget($("n-team"), await api("/models")); } catch (e) { return alert(e.message); }
+  try {
+    const [models, capacity] = await Promise.all([api("/models"), api("/capacity")]);
+    $("n-parallelism").value = $("n-parallelism").max = capacity.workers;
+    teamWidget($("n-team"), models);
+  } catch (e) { return alert(e.message); }
   ask("d-new", async () => {
-    const r = await api("/runs", { statement: $("n-statement").value, context: $("n-context").value, formal: $("n-formal").value,
+    const requirement = $("n-requirement").value;
+    const file = requirement === "empirical" && $("n-evidence").files[0];
+    if (file && file.size > 500000) throw new Error("The snapshot exceeds 500 KB.");
+    const evidence = file ? new TextDecoder("utf-8", {fatal:true}).decode(await file.arrayBuffer()) : "";
+    const r = await api("/runs", { requirement, evidence, parallelism: +$("n-parallelism").value, statement: $("n-statement").value, context: $("n-context").value, formal: requirement === "exact" ? $("n-formal").value : "",
       difficulty: +$("n-difficulty").value, plan_first: $("n-plan").checked, team: $("n-team")._read() });
+    $("n-evidence").value = "";
     if ($("n-start").checked) await api(`/runs/${r.run}/start`, {});
     $("n-statement").value = $("n-context").value = $("n-formal").value = "";
     await loadRuns(r.run);

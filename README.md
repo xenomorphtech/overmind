@@ -32,6 +32,33 @@ python3 -m overmind doctor
 
 `doctor` checks the jail's isolation, each toolchain inside a jail, and each model.
 
+## Exact and empirical requirements
+
+**Exact** is the default for existing and new runs. Use it for full specifications,
+proofs and Lean statements. **Empirical** produces a reviewed result for a stated
+population and observation window. Workers must give scope, evidence and limitations,
+and distinguish missing data from exclusions. If observations cannot be verified,
+the worker records what is missing. The write-up keeps these leads separate from
+accepted findings. The API retains the internal success status `proved` for compatibility.
+
+```sh
+python3 -m overmind run "Index public-source networks above USD 1,000,000 in this daily snapshot" \
+  --requirement empirical --evidence networks.csv --parallelism 2
+```
+
+In **New run**, attach a UTF-8 text snapshot up to 500 KB. Include dates, units,
+source references and the fields needed to apply the filters. Every selected
+agent can see the snapshot, including Neon when selected. Worker networking stays
+off by default. Choosing empirical mode does not fetch live data.
+
+**Running** shows occupied slots and opens live task details. **Pending** shows
+queued jobs and other work currently eligible on the graph. Select a pending task
+to locate its goal or strategy. Subgoals gated on an unchecked strategy become
+eligible after review. Each run can use up to `search.workers` simultaneous jobs.
+The scheduler checks the graph when work finishes and at least once per second
+while waiting. It counts individual explorations and referees against the limit,
+even when one decision requests several. A paused run can resume a partial review.
+
 ## Optional Gemini 4 Neon planning and review
 
 Sign in to the official Antigravity CLI with `agy login` and check `agy models`

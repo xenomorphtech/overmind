@@ -89,6 +89,8 @@ class Config:
         return cfg
 
     def validate(self) -> None:
+        if type(self.search["workers"]) is not int or self.search["workers"] < 1:
+            raise ValueError("search.workers must be a positive integer")
         for role, names in self.data["roles"].items():
             for n in names:
                 if n not in self.data["models"]:

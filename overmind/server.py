@@ -81,7 +81,27 @@ class App:
                 "ORDER BY seq DESC LIMIT 1", (rid, a["id"]))
             a["last_step"] = json.loads(rows[0][0])["msg"].split(":", 1)[-1].strip() if rows else ""
         tree = Tree(om.db, rid, om.cfg.search, readonly=True)
-        tree.evaluate({a["node"] for a in running})
+        active = {a["id"] for a in running}
+        pending = [a for a in live.get("queued", []) if a["id"] not in active] if driving else []
+        busy = {a["node"] for a in running + pending}
+        tree.evaluate(busy)
+        for action in tree.select(len(tree.goals) + len(tree.strats), busy):
+            try:
+                assignments = om.assignments(tree, action)
+            except RuntimeError:  # a saved team may be unavailable on this host
+                assignments = [("unavailable", None)]
+            for model, ref in assignments:
+                pending.append({"node": action.node, "goal": action.goal, "kind": action.kind,
+                                "model": model, "ref": ref})
+        for a in running + pending:
+            goal = tree.goals[a["goal"]]
+            if a["kind"] == "glue":
+                a["title"] = tree.strats[a["node"]]["title"]
+            else:
+                a["title"] = next((x["question"] for x in goal.get("explorations", [])
+                                   if x["id"] == a.get("ref")), goal["statement"])[:300]
+        run["requirement"] = tree.requirement
+        run["parallelism"] = tree.capacity
         goals = []
         for g in tree.goals.values():
             g = dict(g)
@@ -98,7 +118,7 @@ class App:
         events = [{"seq": s, "ts": t, "kind": k, "msg": json.loads(b).get("msg", k)} for s, t, k, b in rows]
         run["driving"] = driving
         return {"now": time.time(), "run": run, "root": tree.root["id"], "goals": goals, "strategies": list(tree.strats.values()),
-                "running": running, "events": events, "models": self.models(), "limits": om.cfg.search,
+                "running": running, "pending": pending, "events": events, "models": self.models(), "limits": om.cfg.search,
                 "roles": om.cfg["roles"]}
 
     def models(self) -> list[dict]:
@@ -192,7 +212,9 @@ class App:
         if not statement:
             raise ApiError(400, "a statement is required")
         rid = self.om.new_run(statement, str(body.get("context", "")), (body.get("formal") or "").strip() or None,
-                              None, int(body.get("difficulty") or 6), bool(body.get("plan_first")), body.get("team"))
+                              None, int(body.get("difficulty") or 6), bool(body.get("plan_first")), body.get("team"),
+                              requirement=body.get("requirement", "exact"), parallelism=body.get("parallelism"),
+                              evidence=body.get("evidence", ""))
         return {"run": rid}
 
     def delete(self, rid: str) -> dict:
@@ -362,6 +384,8 @@ def make_handler(app: App, allowed_hosts: set[str], auth: Auth | None = None, be
                 match route:
                     case ("GET", "runs"):
                         out = app.runs()
+                    case ("GET", "capacity"):
+                        out = {"workers": app.cfg.search["workers"]}
                     case ("GET", "models"):
                         out = app.models()
                     case ("GET", "runs", rid):
