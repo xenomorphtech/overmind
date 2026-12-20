@@ -9,7 +9,7 @@ def report(tree: Tree) -> str:
     if tree.requirement == "empirical":
         return empirical_report(tree)
     root = tree.root
-    out = [f"# {'Theorem' if root['status'] == PROVED else 'Goal'}\n", root["statement"].strip(), ""]
+    out = ["# Goal\n", root["statement"].strip(), ""]
     if root["context"].strip():
         out += ["**Context.** " + root["context"].strip(), ""]
     if root["status"] == REFUTED:
@@ -18,21 +18,30 @@ def report(tree: Tree) -> str:
                 f"{', '.join(f'`{m}`' for m in r['referees'])}).", "", r["text"].strip(), ""]
         return "\n".join(out)
     if root["status"] != PROVED:
-        out += [f"**Status: {root['status']}.** No proof yet. Current tree:", "", "```", tree.render(), "```", ""]
+        out += [f"**Status: {root['status']}.** Not settled yet. Current tree:", "", "```", tree.render(), "```", ""]
         return "\n".join(out)
 
     trust = tree.trust()
-    out += [{"formal": "**Status: proved, checked by the Lean kernel.**",
-             "reviewed": "**Status: proved, accepted by independent model referees.** No part below has "
+    out += [{"formal": "**Status: settled, checked by the Lean kernel.**",
+             "reviewed": "**Status: settled, accepted by independent model referees.** No part below has "
                          "been checked by a human; steps not marked as Lean-checked rest on model review."}[trust], ""]
+    out.append(writeup(tree, root["id"]))
+    return "\n".join(out)
+
+
+def writeup(tree: Tree, gid: str, depth: int = 1) -> str:
+    """The proof of one proved goal as Markdown: the parts it was split into, in
+    order, then the argument that settles the goal itself."""
+    top = gid
+    out: list[str] = []
     labels: dict[str, str] = {}
 
     def label(gid: str) -> str:
         if gid not in labels:
-            labels[gid] = "Theorem" if gid == root["id"] else f"Lemma {len(labels)}"
+            labels[gid] = "Goal" if gid == top else f"Part {len(labels)}"
         return labels[gid]
 
-    label(root["id"])
+    label(top)
     written: set[str] = set()
 
     def write(gid: str, depth: int) -> None:
@@ -47,26 +56,27 @@ def report(tree: Tree) -> str:
                 label(c)
             for c in s["subgoals"]:
                 write(c, depth + 1)
-        if gid != root["id"]:
+        if gid != top:
             out.append(f"{'#' * min(6, depth + 1)} {label(gid)}\n")
             out.append(g["statement"].strip() + "\n")
             if g["assumptions"]:
                 out.append("*Assuming:* " + "; ".join(a.strip() for a in g["assumptions"]) + "\n")
         else:
-            out.append("## Proof of the theorem\n")
+            out.append(f"{'#' * min(6, depth + 1)} The goal\n")
         if p["via"] == "strategy":
             refs = ", ".join(label(c) for c in s["subgoals"])
-            out.append(f"*Proof, from {refs}* (strategy \"{s['title']}\" by `{s['author']}`; reviewed).\n")
+            out.append(f"*Settled from {refs}* (strategy \"{s['title']}\" by `{s['author']}`; reviewed).\n")
             out.append(s["glue"].strip() + " ∎\n")
         else:
             checked = "Lean kernel" if p["trust"] == "formal" else ", ".join(f"`{m}`" for m in p["referees"])
-            out.append(f"*Proof* (by `{p['author']}`; checked by {checked}).\n")
+            reused = "; taken from the library" if p.get("library") else ""
+            out.append(f"*Proof or solution* (by `{p['author']}`; checked by {checked}{reused}).\n")
             if p.get("text"):
                 out.append(p["text"].strip() + " ∎\n")
             if p.get("lean"):
                 out.append(f"```lean\n{p['lean'].strip()}\n```\n")
 
-    write(root["id"], 1)
+    write(top, depth)
     return "\n".join(out)
 
 def empirical_report(tree: Tree) -> str:

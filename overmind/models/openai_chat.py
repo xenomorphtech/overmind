@@ -81,7 +81,7 @@ class OpenAIChat(Brain):
         chunks, so a hung connection is detected without capping thinking time."""
         text, calls, usage, finished = [], {}, {}, False
         deadline = time.monotonic() + self.call_timeout
-        with http_post(url, headers, body, self.idle_timeout) as r:
+        with http_post(url, headers, body, self.idle_timeout, route=self.route) as r:
             for raw in r:
                 if time.monotonic() > deadline:  # runaway generation
                     raise ModelError(f"{self.name}: completion exceeded {self.call_timeout}s and was cut off")

@@ -63,6 +63,16 @@ class ServerTest(unittest.TestCase):
             with e:
                 return e.code, json.loads(e.read())
 
+    def test_frontier(self):
+        body = dict(op="propose", title="Accuracy", scope="Dataset A", objective="maximize")
+        self.assertEqual(self.call("/api/frontiers", body, token=False)[0], 403)
+        status, board = self.call("/api/frontiers", body)
+        self.assertEqual(status, 200)
+        self.assertEqual(self.call("/api/work")[1]["frontiers"], [board])
+        self.assertEqual(self.call("/api/frontiers/F001")[1]["scope"], "Dataset A")
+        self.assertEqual(self.call("/api/frontiers", dict(body,actor="bot"))[0], 400)
+        self.assertEqual(self.call("/api/frontiers", dict(op="compare",key="F1",value="NaN"))[0], 400)
+
     def test_page_and_guards(self):
         status, page = self.call("/", token=False)
         self.assertEqual(status, 200)
@@ -71,6 +81,51 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.call("/api/runs", host="evil.example")[0], 403)
         self.assertEqual(self.call("/api/runs/nope")[0], 404)
         self.assertEqual(self.call("/api/runs", {"statement": " "})[0], 400)
+
+    def test_provider_settings(self):
+        route = "/api/settings/providers"
+        self.app.cfg.data["models"] = {"codex": {"backend":"codex", "model":"example"}}
+        self.assertEqual(self.call(route, token=False)[0], 403)
+        self.assertEqual(self.call(route, {"updates":{}}, token=False)[0], 403)
+        self.assertEqual(self.call(route)[1][0]["mode"], "system")
+        self.assertEqual(self.call(route, {"updates":{"openai":{"mode":"direct"}}})[1][0]["mode"], "direct")
+        self.assertEqual(self.call(route, {"updates":{"unknown":{"mode":"direct"}}})[0], 400)
+        self.assertEqual(self.call(route)[1][0]["mode"], "direct")
+
+    def test_slot_api(self):
+        reserve, register = "/api/research/reserve", "/api/research/register"
+        self.assertEqual(self.call(reserve, {}, token=False)[0], 403)
+        self.assertEqual(self.call(reserve, {"namespace":"bad/"})[0], 400)
+        status, slot = self.call(reserve, {"namespace":"X", "start_at":9})
+        self.assertEqual(status, 200)
+        self.assertEqual(slot["key"], "X9")
+        self.assertNotIn(slot["token"], str(self.call("/api/research")))
+        body = dict(receipt=slot, summary="Example", description="D", theorem="T", lean="L")
+        self.assertEqual(self.call(register, {**body, "receipt":dict(slot, token="wrong")})[0], 400)
+        self.assertEqual(self.call(register, body)[1]["status"], "unreviewed")
+        self.assertEqual(self.call("/api/research?kind=slot")[1]["items"], [])
+
+    def test_source_api(self):
+        _, slot = self.call("/api/research/reserve", {})
+        files = {"main.c": "int main(void) {}", "run.py": "print(42)"}
+        status, row = self.call("/api/research/register", dict(receipt=slot, summary="Example",
+                                                               description="D", files=files))
+        self.assertEqual(status, 200)
+        for name, digest in row["files"].items():
+            self.assertEqual(self.call("/api/research/" + digest)[1]["text"], files[name])
+
+    def test_catalog(self):
+        registry = self.app.om.research
+        receipt = registry.register("demo", "T1", "Example", "Details", "Theorem", "lean-source-text")
+        self.assertEqual(self.call("/api/research", token=False)[0], 403)
+        status, result = self.call("/api/research?kind=breakthrough&q=source-text")
+        self.assertEqual(status, 200)
+        self.assertFalse(result["more"])
+        self.assertEqual(result["items"][0]["files"], receipt["files"])
+        url = "/api/research/" + receipt["files"]["T1.lean"]
+        self.assertEqual(self.call(url + "?run=demo")[1]["text"], "lean-source-text")
+        self.assertEqual(self.call(url + "?run=other")[0], 400)
+        self.assertEqual(self.call(url, token=False)[0], 403)
 
     def test_neon_review(self):
         rid = self.call("/api/runs", {"statement": "Review this claim"})[1]["run"]
@@ -245,7 +300,8 @@ class LoginTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn(self.token, page)
         self.assertEqual(self.http("GET", "/api/runs", cookie=session)[0], 200)
-        tampered = session.split(".")[0][:-1] + "9." + session.split(".")[1]  # extend the expiry
+        expiry, sig = session.split("=")[1].split(".")
+        tampered = f"overmind_session={int(expiry) + 86400}.{sig}"  # extend the expiry, keep the signature
         self.assertEqual(self.http("GET", "/api/runs", cookie=tampered)[0], 401)
         self.assertIn("Max-Age=0", self.http("POST", "/logout", {}, cookie=session)[2])
 

@@ -1,0 +1,455 @@
+use super::*;
+use rusqlite::Connection;
+use std::io::Write;
+use std::{
+    collections::BTreeMap,
+    io::Read,
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    sync::{Arc, Mutex, mpsc},
+    time::Instant,
+};
+use tiny_http::{Header, Request, Response, Server};
+fn write_private(path: PathBuf, v: &V) -> Result<()> {
+    fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(path)?
+        .write_all(v.to_string().as_bytes())?;
+    Ok(())
+}
+pub fn init(dir: PathBuf, mut agents: Vec<String>, port: u16) -> Result<()> {
+    agents.push("operator".into());
+    agents.sort();
+    ensure!(
+        port > 0 && agents.iter().all(|s| db::name(s)) && agents.windows(2).all(|a| a[0] != a[1]),
+        "choose distinct names; operator is reserved"
+    );
+    fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    let mut users = BTreeMap::new();
+    for name in agents {
+        let mut bytes = [0u8; 32];
+        getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("random source unavailable"))?;
+        let token: String = bytes.iter().map(|x| format!("{x:02x}")).collect();
+        write_private(
+            dir.join(format!("{name}.json")),
+            &json!({"url":format!("http://127.0.0.1:{port}"),"token":token}),
+        )?;
+        users.insert(token, name);
+    }
+    write_private(
+        dir.join("server.config"),
+        &json!({"users":users,"port":port}),
+    )?;
+    println!(
+        "Profiles ready. Start with overmind serve {}",
+        dir.display()
+    );
+    Ok(())
+}
+struct Waiter {
+    actor: String,
+    after: i64,
+    deadline: Instant,
+}
+enum Wake {
+    Poll(Box<Request>, Waiter),
+    Change,
+}
+struct State {
+    users: BTreeMap<String, String>,
+    conn: Mutex<Connection>,
+    wake: mpsc::Sender<Wake>,
+}
+impl State {
+    fn process(&self, actor: &str, a: Action) -> Result<V> {
+        let mut db = self.conn.lock().unwrap();
+        // Formal checks can take seconds. Release the DB lock, then recheck the
+        // lease after the kernel exits. Never trust a worker-supplied verdict.
+        let mut certificate = None;
+        if let Action::Work {
+            command: Work::Finish { id, result },
+        } = &a
+        {
+            access::Policy::load(&db, actor)?.authorize(&db, &a)?;
+            let id = db::canonical(id)?;
+            let t = db::get(&db, &id)?;
+            if let Some(prop) = t["input"]["formal"].as_str().filter(|s| !s.is_empty()) {
+                ensure!(
+                    t["status"] == "active"
+                        && t["owner"] == actor
+                        && t["until"].as_i64().unwrap_or(0) > now(),
+                    "claim first"
+                );
+                drop(db);
+                lean::check(prop, result)?;
+                db = self.conn.lock().unwrap();
+                ensure!(
+                    db::get(&db, &id)?["version"] == t["version"],
+                    "lease changed while verifying"
+                );
+                certificate = Some((id, result, prop.to_owned()));
+            }
+        }
+        let tx = db.transaction()?;
+        if let Some(data) = certificate {
+            tx.execute("INSERT INTO certificates VALUES(?,?,?)", data)?;
+        }
+        let before = tx.total_changes();
+        let mut v = db::execute(
+            &tx,
+            actor,
+            &self.users.values().cloned().collect::<Vec<_>>(),
+            a,
+        )?;
+        if v.is_object()
+            && (v["links"].is_array() || v["depends_on"].is_array() || v["kind"] == "frontier")
+        {
+            let p = access::Policy::load(&tx, actor)?;
+            p.clean(&mut v);
+            if !p.all() && v["kind"] == "frontier" && !v["entries"].is_array() {
+                v = frontier::filtered(&tx, &p, v)?;
+            }
+        }
+        let changed = before != tx.total_changes();
+        tx.commit()?;
+        if changed {
+            let _ = self.wake.send(Wake::Change);
+        }
+        Ok(v)
+    }
+    fn route(&self, r: &mut Request, park: &mut Option<Waiter>) -> Result<V> {
+        let url = url::Url::parse(&format!("http://localhost{}", r.url()))?;
+        let path = url.path();
+        let method = r.method().as_str().to_string();
+        let token = r
+            .headers()
+            .iter()
+            .find_map(|h| {
+                if h.field.equiv("Authorization") {
+                    h.value.as_str().strip_prefix("Bearer ")
+                } else if h.field.equiv("X-Overmind-Token") {
+                    Some(h.value.as_str())
+                } else {
+                    None
+                }
+            })
+            .unwrap_or("");
+        let actor = self.users.get(token).context("unauthorized")?;
+        let mut body = json!({});
+        if method == "POST" {
+            ensure!(
+                r.body_length().is_some_and(|n| n <= 2_000_000),
+                "provide a body up to 2 MB"
+            );
+            body = serde_json::from_reader(r.as_reader().take(2_000_001))?;
+            ensure!(body.is_object(), "expected JSON object");
+        }
+        if path == "/api/agent" && method == "POST" {
+            let action = serde_json::from_value(body)?;
+            if let Action::Wait { timeout, after } = action {
+                ensure!(timeout <= 60, "maximum timeout 60");
+                *park = Some(Waiter {
+                    actor: actor.clone(),
+                    after,
+                    deadline: Instant::now() + Duration::from_secs(timeout),
+                });
+                return Ok(V::Null);
+            }
+            return self.process(actor, action);
+        }
+        ensure!(actor == "operator", "operator required");
+        match (method.as_str(), path) {
+            (_, p)
+                if p.starts_with("/api/runs")
+                    || p.starts_with("/api/attempts/")
+                    || matches!(p, "/api/models" | "/api/capacity") =>
+            {
+                let mut db = self.conn.lock().unwrap();
+                let tx = db.transaction()?;
+                let v = runs::http(&tx, &method, &url, body)?;
+                tx.commit()?;
+                if method == "POST" {
+                    let _ = self.wake.send(Wake::Change);
+                }
+                Ok(v)
+            }
+            ("GET", "/api/work") => scheduler::overview(&self.conn.lock().unwrap()),
+            ("POST", "/api/work") => self.process(
+                actor,
+                Action::Work {
+                    command: Work::New {
+                        tags: serde_json::from_value(
+                            body.get("tags").cloned().unwrap_or(json!([])),
+                        )?,
+                        title: body["title"].as_str().context("title required")?.into(),
+                        priority: body["priority"].as_str().unwrap_or("normal").into(),
+                        depends_on: vec![],
+                        frontier: None,
+                    },
+                },
+            ),
+            ("GET", "/api/settings/models") => access::settings(&self.conn.lock().unwrap()),
+            ("POST", "/api/settings/models") => {
+                let mut db = self.conn.lock().unwrap();
+                let tx = db.transaction()?;
+                for (model, tags) in body["updates"]
+                    .as_object()
+                    .context("provide model settings")?
+                {
+                    ensure!(!tags.is_null(), "provide all or a list");
+                    access::set(&tx, model, None, tags)?;
+                }
+                let result = access::settings(&tx)?;
+                tx.commit()?;
+                let _ = self.wake.send(Wake::Change);
+                Ok(result)
+            }
+            ("GET", "/api/settings/providers") => Ok(json!([])),
+            ("GET", "/api/settings/limits") => scheduler::limits(&self.conn.lock().unwrap()),
+            ("POST", "/api/settings/limits") => {
+                scheduler::configure(&self.conn.lock().unwrap(), body)
+            }
+            ("POST", "/api/frontiers") => {
+                if body["op"] == "tags" {
+                    return self.process(
+                        actor,
+                        Action::Tag {
+                            id: body["key"].as_str().context("frontier ID required")?.into(),
+                            tags: Some(serde_json::from_value(body["tags"].clone())?),
+                            domain: None,
+                            object: None,
+                            technique: None,
+                        },
+                    );
+                }
+                for k in ["value", "target", "metrics"] {
+                    if body[k].is_object() {
+                        body[k] = json!(body[k].to_string())
+                    }
+                }
+                if body["op"] == "compare" && body["tier"].is_null() {
+                    body["tier"] = json!("verified")
+                }
+                if body["op"] == "submit" && body["tier"].is_null() {
+                    body["tier"] = json!("candidate")
+                }
+                self.process(
+                    actor,
+                    Action::Frontier {
+                        command: serde_json::from_value(body)?,
+                    },
+                )
+            }
+            ("GET", p) if p.starts_with("/api/frontiers/") => self.process(
+                actor,
+                Action::Frontier {
+                    command: Frontier::Show {
+                        key: p[15..].into(),
+                        at: None,
+                    },
+                },
+            ),
+            ("GET", p) if p.starts_with("/api/research/") => self.process(
+                actor,
+                Action::Read {
+                    digest: p[14..].into(),
+                },
+            ),
+            ("GET", "/api/research") => {
+                let q: BTreeMap<_, _> = url.query_pairs().into_owned().collect();
+                let mut items = vec![];
+                for mut v in db::rows(&self.conn.lock().unwrap(), Some("experiment"))? {
+                    v["summary"] = v["title"].as_str().map_or(v["id"].clone(), |s| json!(s));
+                    v["created"] = v["updated"].clone();
+                    v["run"] = v["owner"].clone();
+                    v["path"] = v["id"].clone();
+                    if v["status"] == "reserved" {
+                        v["kind"] = json!("slot")
+                    }
+                    v["tags"] = json!(
+                        ["techniques", "domains", "objects"]
+                            .iter()
+                            .filter_map(|k| v[*k].as_array())
+                            .flatten()
+                            .collect::<Vec<_>>()
+                    );
+                    if q.iter().all(|(k, s)| {
+                        s.is_empty()
+                            || match k.as_str() {
+                                "kind" | "run" | "status" => v[k] == *s,
+                                "tag" => v["tags"].as_array().unwrap().contains(&json!(s)),
+                                "q" => v.to_string().to_lowercase().contains(&s.to_lowercase()),
+                                "prefix" => v["path"].as_str().unwrap().starts_with(s),
+                                _ => true,
+                            }
+                    }) {
+                        items.push(v)
+                    }
+                }
+                let n = q
+                    .get("offset")
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(0);
+                Ok(
+                    json!({"more":items.len()>n.saturating_add(25),"items":items.into_iter().skip(n).take(25).collect::<Vec<_>>()}),
+                )
+            }
+            _ => bail!("unsupported route"),
+        }
+    }
+    fn handle(&self, mut req: Request) {
+        let mut park = None;
+        let (status, kind, data) = match req.url().split('?').next().unwrap() {
+            "/" => (
+                200,
+                "text/html; charset=utf-8",
+                include_str!("../../overmind/ui.html")
+                    .replace("__TOKEN__", "native")
+                    .replace("__AUTH__", "")
+                    .into_bytes(),
+            ),
+            "/overmind.webp" => (
+                200,
+                "image/webp",
+                include_bytes!("../../overmind/overmind.webp").to_vec(),
+            ),
+            _ => {
+                let (code, out) = match self.route(&mut req, &mut park) {
+                    Ok(v) => (200, v),
+                    Err(e) => {
+                        let msg = format!("{e:#}");
+                        (
+                            if msg == "unauthorized" { 401 } else { 400 },
+                            json!({"error":msg}),
+                        )
+                    }
+                };
+                (code, "application/json", out.to_string().into_bytes())
+            }
+        };
+        if let Some(waiter) = park {
+            let _ = self.wake.send(Wake::Poll(Box::new(req), waiter));
+        } else {
+            Self::respond(req, status, kind, data)
+        }
+    }
+    // Waiting clients do not occupy request-handler threads. The inbox remains
+    // the durable source, so a restart or failed socket write loses no events.
+    fn deliver(&self, rx: mpsc::Receiver<Wake>) {
+        let mut pending: Vec<(Request, Waiter)> = Vec::new();
+        loop {
+            let delay = pending
+                .iter()
+                .map(|(_, w)| w.deadline.saturating_duration_since(Instant::now()))
+                .min()
+                .unwrap_or(Duration::from_secs(60));
+            let first = match rx.recv_timeout(delay) {
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+                Ok(e) => Some(e),
+            };
+            for event in first.into_iter().chain(rx.try_iter().take(1024)) {
+                if let Wake::Poll(req, w) = event {
+                    let req = *req;
+                    if pending.len() < 2048 {
+                        pending.push((req, w))
+                    } else {
+                        Self::respond(
+                            req,
+                            503,
+                            "application/json",
+                            br#"{"error":"too many waiting clients"}"#.to_vec(),
+                        )
+                    }
+                }
+            }
+            let mut i = 0;
+            while i < pending.len() {
+                let w = &pending[i].1;
+                let result = db::inbox(&self.conn.lock().unwrap(), &w.actor, w.after);
+                let (code, msg) = match result {
+                    Ok(v)
+                        if v.as_array().is_some_and(Vec::is_empty)
+                            && w.deadline > Instant::now() =>
+                    {
+                        i += 1;
+                        continue;
+                    }
+                    Ok(v) => (200, v),
+                    Err(e) => (500, json!({"error":e.to_string()})),
+                };
+                Self::respond(
+                    pending.swap_remove(i).0,
+                    code,
+                    "application/json",
+                    msg.to_string().into_bytes(),
+                );
+            }
+        }
+    }
+    fn respond(req: Request, status: u16, kind: &str, data: Vec<u8>) {
+        let mut response = Response::from_data(data).with_status_code(status);
+        for (k, v) in [
+            ("Content-Type", kind),
+            ("Cache-Control", "no-store"),
+            ("X-Content-Type-Options", "nosniff"),
+            (
+                "Content-Security-Policy",
+                "default-src 'self' 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'",
+            ),
+        ] {
+            response.add_header(Header::from_bytes(k, v).unwrap());
+        }
+        let _ = req.respond(response);
+    }
+}
+pub fn serve(dir: PathBuf) -> Result<()> {
+    let cfg: V = serde_json::from_slice(&fs::read(dir.join("server.config"))?)?;
+    let conn = Connection::open(dir.join("service.sqlite"))?;
+    db::schema(&conn)?;
+    conn.execute_batch(
+        "CREATE TEMP TABLE certificates(request TEXT PRIMARY KEY, result TEXT, proposition TEXT)",
+    )?;
+    let users: BTreeMap<String, String> = serde_json::from_value(cfg["users"].clone())?;
+    access::schema(&conn, &users.values().cloned().collect::<Vec<_>>())?;
+    let (wake, rx) = mpsc::channel();
+    let state = Arc::new(State {
+        users,
+        conn: Mutex::new(conn),
+        wake,
+    });
+    let server = Arc::new(
+        Server::http(format!("127.0.0.1:{}", cfg["port"])).map_err(|e| anyhow::anyhow!("{e}"))?,
+    );
+    let delivery = state.clone();
+    std::thread::spawn(move || delivery.deliver(rx));
+    let timer = state.clone();
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_secs(2));
+            let mut db = timer.conn.lock().unwrap();
+            let result = (|| -> Result<()> {
+                let tx = db.transaction()?;
+                runs::expire(&tx)?;
+                tx.commit()?;
+                Ok(())
+            })();
+            if let Err(e) = result {
+                eprintln!("scheduler: {e}")
+            }
+        }
+    });
+    for _ in 0..32 {
+        let s = server.clone();
+        let shared = state.clone();
+        std::thread::spawn(move || {
+            for req in s.incoming_requests() {
+                shared.handle(req)
+            }
+        });
+    }
+    loop {
+        std::thread::park()
+    }
+}

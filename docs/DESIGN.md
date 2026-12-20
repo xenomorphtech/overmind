@@ -122,10 +122,19 @@ Guarding against groupthink is done by construction, not by instruction:
 - **Unanimity.** A proof is accepted only if every referee accepts.
 - **Independent planning.** Each planning round asks `planners` models separately;
   their proposals are interleaved so no single model's framing dominates.
-- **Need-to-know context.** A subgoal's worker gets its statement, the inherited
-  definitions, and only those sibling statements the planner declared it `uses`.
-  It does not see the root theorem, the strategy, other subgoals, or any other
-  worker's reasoning. Referees do not see who wrote a proof or how.
+- **Assumptions and research.** GOAL.md grants only the sibling assumptions
+  declared through `uses`. Workers can see other goals and findings through the
+  run channel. They must independently justify any additional claims. Referees
+  have no research tools or notifications.
+
+The driver projects goals and explorations into an append-only SQLite research
+table. Each worker can also append unreviewed progress under its own attempt.
+The newest sequence per run and virtual path is the current record. A single
+conditional insert suppresses duplicate updates on resume. Each agent tracks
+its own cursor and reads batches of five between turns. Descriptions live in
+the object store. SQLite keeps a case-folded search copy for substring matching.
+The harness checks channel membership before resolving a digest and never
+mounts the object store in a jail.
 
 ## 5. Isolation
 
@@ -185,6 +194,7 @@ Everything lives under `$OVERMIND_HOME` (default `~/.overmind`).
 | Virtual filesystem | `store/vfs.py` | immutable Merkle trees over the object store; `write`/`mount`/`merge`/`diff` are pure functions on hashes; `checkout`/`commit` move between a tree and a directory | every workspace before and after every task |
 | Document DB | `store/docdb.py` | NoSQL collections of JSON documents on SQLite (WAL), Mongo-style queries, JSON-path indexes | `runs`, `goals`, `strategies`, `attempts` |
 | Hashtables | `store/docdb.py` `KV` | persistent namespaced key → JSON with atomic `setdefault` | the transposition table |
+| Library | `library.py` | the `library` collection: one document per statement, keyed by content hash | outcomes, proofs and failed attempts, across runs (§8) |
 | Event log | `store/docdb.py` | append-only | everything that happened in a run |
 
 A workspace is assembled virtually (no disk), checked out into the jail, and
@@ -196,7 +206,67 @@ objects. All mutation of the tree and database happens on the main thread when a
 batch completes, and a file lock allows one driver process per run. Killing the
 process at any point leaves a consistent, resumable state.
 
-## 8. Models
+## 8. The library
+
+The transposition table makes one node of a statement reached twice in a run. The
+library does that between runs. It is modelled on Unison's codebase: a definition is
+identified by a hash of its content, and names are metadata. For theorems the
+analogy is better than for programs, because only the *statement* of a theorem
+matters to anything that uses it. So the key is a hash of the statement, and an
+entry keeps one proof: the most trusted it has seen.
+
+| Key | Hash of | Holds | A hit means |
+|---|---|---|---|
+| `text:` | statement, context, assumptions, Lean text (whitespace-normalised) | any outcome, at its trust | settle the goal at that trust |
+| `lean:` | Lean + Mathlib environment, and the *exact* digest of the elaborated proposition | kernel-checked proofs | run the stored proof through `lean.check` against this goal; proved only if it passes |
+| `norm` (a field of `lean:` entries) | the *normalised* digest | — | a lead: the other statement and its proof go to one prover as a note |
+
+`lean.fingerprint` computes both digests in a jail, by a Lean metaprogram the
+harness appends to a file holding only the statement (1 to 4 seconds, Mathlib
+included). They are Merkle hashes over the term:
+
+- **exact**: the term as elaborated, ignoring binder names, binder kinds and
+  metadata, with universe parameters renamed in order of occurrence.
+- **norm**: the same after (1) reducing every subterm to reducible weak-head normal
+  form, which unfolds `>`, `≥`, `≠` and other abbreviations and does beta and zeta;
+  (2) reordering the leading binders and hypotheses: variables by first use in the
+  conclusion, the rest by the digest of their types, dependencies respected;
+  (3) ordering the arguments of `=`, `∧`, `∨`, `↔` by digest.
+
+Normalisation is best effort. A missed equivalence costs a cache miss; a false
+match costs one prover a misleading note. Neither can make a false statement
+proved, because nothing is settled on `norm`.
+
+**The environment is part of the key.** Unison code cannot break, since its
+dependencies are pinned by hash; a Lean proof script breaks when Mathlib moves. So
+`lean:` keys include `lean.environment` (toolchain version plus the git revision of
+each package on `LEAN_PATH`). After an upgrade the old entries are simply not hit.
+The `text:` entry still is, and carries the old Lean source: it is re-checked, and
+if it fails it becomes the goal's "rejected proof" for a prover to repair.
+
+**Flow.** In the driver loop, before each fold: `consult` enrols goals that have no
+keys yet and, unless the run is `fresh`, applies `reuse`. After each fold: `publish`
+writes newly settled goals back (a goal proved by a strategy is stored with the
+write-up of its whole subtree, at the strategy's trust). `remember` appends each
+attempt that failed (stuck, rejected by referees, rejected by the kernel) with what
+was learned; those reach the next run's provers and orchestrator as notes.
+
+**Trust.** The library is a cache and is never believed:
+
+- a Lean proof is always re-checked by the kernel against the goal at hand, so a
+  wrong or forged digest wastes a check and nothing more;
+- a reviewed result is reused as *reviewed*, never promoted;
+- a result of higher trust replaces one of lower; two contradicting results of
+  equal trust mark the entry *disputed*, after which it settles nothing and both
+  possibilities are reported to whoever works on the statement next;
+- `require_formal` goals are not settled by reviewed entries.
+
+Limits: only user-supplied Lean statements exist today (normally the root), so the
+`lean:` keys pay off fully once planners state subgoals formally (roadmap 1); until
+then most sharing is by text, which only catches verbatim restatements. Retrieval is
+by equality of hashes; there is no search by unification or similarity yet.
+
+## 9. Models
 
 A backend implements one method, `complete(system, messages, tools) -> Reply`, over
 a neutral message format.
@@ -211,7 +281,7 @@ a neutral message format.
 Both real backends stream, with an idle timeout and retry, so a stalled connection
 cannot hold a worker.
 
-## 9. Operator commands and the web UI
+## 10. Operator commands and the web UI
 
 A person steers a run through *commands*: hint, abandon, reopen, set (difficulty,
 models), add_strategy, pause, stop. `Overmind.command` appends the command to a
@@ -226,7 +296,7 @@ threads. The page polls a snapshot every two seconds. Hints are stored as notes 
 one goal and reach only that goal's future provers and planners; a strategy added by
 the operator goes through the same glue review as a model's.
 
-## 10. Roadmap
+## 11. Roadmap
 
 1. **Formal subgoals and formal glue.** Let planners state subgoals in Lean and
    write glue as `theorem overmind_goal (h₁ : P₁) … : G`; the same checker then
@@ -235,7 +305,10 @@ the operator goes through the same glue review as a model's.
 2. **Resource limits** via cgroups (memory, CPU) per jail.
 3. **More diversity**: a third model family, temperature/persona variation,
    N independent provers per goal with the referees choosing among them.
-4. **Learning across runs**: a library of proved lemmas, retrievable by statement,
-   offered to planners as available facts.
+4. **Library retrieval beyond equal hashes** (§8): find stored lemmas that a goal is
+   an *instance* of (discrimination trees, as `exact?` uses) or that are merely
+   related (embeddings), and offer them to planners as available facts. Hash the
+   definitions a statement depends on (Merkle over constants) so that entries
+   survive Mathlib upgrades that do not touch them.
 5. **Better cost model**: calibrate difficulty estimates from outcomes; UCB-style
    exploration between strategies.

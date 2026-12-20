@@ -17,6 +17,7 @@ DEFAULTS: dict = {
     "roles": {"planner": [], "prover": [], "verifier": [], "explorer": []},
     "toolchains": {},
     "search": {
+        "backlog": True,  # dispatch requested work in spare server slots
         "workers": 4,  # concurrent jailed tasks
         "max_depth": 3,  # decomposition depth below the root
         "max_direct_attempts": 3,  # prove / repair attempts per goal
@@ -39,6 +40,9 @@ DEFAULTS: dict = {
         "lean_timeout": 600,  # seconds for the harness's own Lean check
     },
     "sandbox": {"network": False},
+    "library": {
+        "reuse": True,  # settle goals from what earlier runs proved or refuted (a Lean proof is always re-checked)
+    },
 }
 
 
@@ -89,6 +93,8 @@ class Config:
         return cfg
 
     def validate(self) -> None:
+        if type(self.search.get("backlog", True)) is not bool:
+            raise ValueError("search.backlog must be a boolean")
         if type(self.search["workers"]) is not int or self.search["workers"] < 1:
             raise ValueError("search.workers must be a positive integer")
         for role, names in self.data["roles"].items():
@@ -96,9 +102,11 @@ class Config:
                 if n not in self.data["models"]:
                     raise ValueError(f"roles.{role} names unknown model {n!r}")
         # Roles left empty default to every configured model.
-        for role in ("planner", "prover", "verifier", "explorer"):
+        for role in ("planner", "prover", "verifier"):
             if not self.data["roles"].get(role):
                 self.data["roles"][role] = list(self.data["models"])
+        if not self.data["roles"].get("explorer"):  # explorers are sub-agents: the provers, unless said otherwise
+            self.data["roles"]["explorer"] = list(self.data["roles"]["prover"])
 
 
 def read_env_file(path: str | Path) -> dict[str, str]:

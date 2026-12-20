@@ -79,6 +79,30 @@ class OrchestratorTest(unittest.TestCase):
         self.brains = {n: scripted(n, policy, self.seen) for n in ("m1", "m2")}
         return Overmind(Config(self.home, data), self.brains, echo=self.log.append)
 
+    def test_backlog_dispatch(self):
+        from overmind.backlog import dispatch
+        from overmind.server import App
+        om = self.make(lambda role, view: proved() if role == "PROVER" else ACCEPT, workers=1)
+        app = App(om.cfg, factory=lambda: Overmind(om.cfg, om.brains, echo=self.log.append))
+        self.addCleanup(app.om.db.close)
+        self.addCleanup(om.db.close)
+        reg = om.research
+        reg.reserve()
+        for title in ("First claim", "Second claim"):
+            reg.graph(action="new", kind="conjecture", title=title)
+        item = reg.graph(action="backlog", op="new", source="T1", requires={"any_of":["C1","C2"]},
+                         continuation="Follow up")
+        rid, = dispatch(app)
+        app.drivers[rid].join(timeout=30)
+        self.assertEqual(om.runs.get(rid)["status"], "proved")
+        follow, = dispatch(app)
+        app.drivers[follow].join(timeout=30)
+        self.assertEqual(dispatch(app), [])
+        self.assertEqual(reg.graph(action="backlog", op="show", key=item["id"])["status"], "satisfied")
+        self.assertIn("A complete proof.", om.tree(follow).root["context"])
+        self.assertEqual(reg.graph(action="show", key="C1")["status"], "proved")
+        self.assertEqual(reg.graph(action="show", key="C2")["status"], "open")
+
     def test_direct_proof_is_refereed_by_another_model(self):
         om = self.make(lambda role, view: proved() if role == "PROVER" else ACCEPT)
         rid = om.new_run("ROOT CLAIM")
@@ -106,7 +130,7 @@ class OrchestratorTest(unittest.TestCase):
         self.assertEqual(tree.root["proof"]["via"], "strategy")
         self.assertEqual(tree.trust(), "reviewed")
         text = report(tree)
-        for needle in ("Lemma 1", "Lemma 2", "Proof of LEMMA ALPHA holds", "Combine the lemmas"):
+        for needle in ("Part 1", "Part 2", "Proof of LEMMA ALPHA holds", "Combine the lemmas"):
             self.assertIn(needle, text)
         # What each lemma's prover could see: its own statement and granted facts only.
         alpha = next(v for _, role, v in self.seen if role == "PROVER" and "# Goal\n\nLEMMA ALPHA" in v)
@@ -382,6 +406,29 @@ class OrchestratorTest(unittest.TestCase):
         lemma = next(g for g in om.tree(rid).goals.values() if g["statement"] == "TEAM LEMMA")
         self.assertEqual(lemma["models"]["prover"], ["m1"])  # subgoals inherit the team
 
+    def test_a_viewer_probing_the_lock_does_not_block_a_driver(self):
+        om = self.make(lambda role, view: proved() if role == "PROVER" else ACCEPT)
+        rid = om.new_run("ROOT CLAIM")
+        stop = threading.Event()
+
+        def probe():  # what the web UI does on every poll
+            while not stop.is_set():
+                f = om.lock(rid)
+                if f:
+                    f.close()
+
+        t = threading.Thread(target=probe)
+        t.start()
+        try:
+            for _ in range(20):
+                f = om.lock(rid, wait=1.0)
+                self.assertIsNotNone(f)
+                f.close()
+            self.assertEqual(om.run(rid), "proved")
+        finally:
+            stop.set()
+            t.join()
+
     def test_shared_subgoal_is_proved_once(self):
         def policy(role, view):
             if role == "STRATEGIST":
@@ -396,6 +443,174 @@ class OrchestratorTest(unittest.TestCase):
         self.assertEqual(om.run(rid), "proved")
         provers = [v for _, role, v in self.seen if role == "PROVER" and "SHARED LEMMA" in v.split("---FILES---")[0]]
         self.assertEqual(len(provers), 1)
+
+    # ------------------------------------------------------------ the library
+    def jobs(self, om, rid):
+        return om.runs.get(rid)["jobs"]
+
+    def test_a_statement_settled_once_is_settled_from_the_library(self):
+        om = self.make(lambda role, view: proved("THE PROOF.") if role == "PROVER" else ACCEPT)
+        first = om.new_run("ROOT CLAIM", context="DEFINITIONS")
+        self.assertEqual(om.run(first), "proved")
+        entry = om.library.find("ROOT CLAIM")[0]
+        self.assertEqual((entry["status"], entry["trust"], entry["sources"][0]["run"]), ("proved", "reviewed", first))
+
+        again = om.new_run("ROOT   CLAIM", context="DEFINITIONS")  # whitespace does not matter
+        self.assertEqual(om.run(again), "proved")
+        self.assertEqual(self.jobs(om, again), 0)
+        proof = om.tree(again).root["proof"]
+        self.assertEqual((proof["text"], proof["library"], proof["trust"]), ("THE PROOF.", entry["id"], "reviewed"))
+        self.assertIn("taken from the library", report(om.tree(again)))
+
+        other = om.new_run("ROOT CLAIM", context="OTHER DEFINITIONS")  # the same words about other objects
+        self.assertEqual(om.run(other), "proved")
+        self.assertEqual(self.jobs(om, other), 3)
+        fresh = om.new_run("ROOT CLAIM", context="DEFINITIONS", fresh=True)
+        self.assertEqual(om.run(fresh), "proved")
+        self.assertEqual(self.jobs(om, fresh), 3)
+        sources = om.library.get(entry["id"])["sources"]
+        self.assertEqual([bool(s.get("reused")) for s in sources], [False, True, False])
+
+    def test_a_lemma_proved_for_one_problem_is_not_proved_again_for_the_next(self):
+        def policy(role, view):
+            if role == "STRATEGIST":
+                own = "LEMMA ONE" if "FIRST PROBLEM" in view else "LEMMA TWO"
+                return plan(("split", 0.9, [("SHARED LEMMA", []), (own, [])]))
+            if role == "REFEREE":
+                return ACCEPT
+            return STUCK if "PROBLEM" in view else proved()
+
+        om = self.make(policy)
+        self.assertEqual(om.run(om.new_run("FIRST PROBLEM")), "proved")
+        self.seen.clear()
+        second = om.new_run("SECOND PROBLEM")
+        self.assertEqual(om.run(second), "proved")
+        proved_here = [v.split("# Goal\n\n")[1].split("\n")[0] for _, role, v in self.seen if role == "PROVER"]
+        self.assertEqual(sorted(proved_here), ["LEMMA TWO", "SECOND PROBLEM"])
+        shared = next(g for g in om.tree(second).goals.values() if g["statement"] == "SHARED LEMMA")
+        self.assertTrue(shared["proof"]["library"])
+        # A goal proved by splitting is recorded with its whole write-up.
+        whole = om.library.find("SECOND PROBLEM")[0]["proof"]
+        self.assertEqual(whole["via"], "strategy")
+        for needle in ("SHARED LEMMA", "LEMMA TWO", "Combine the lemmas"):
+            self.assertIn(needle, whole["text"])
+
+    def test_a_refutation_and_earlier_failures_carry_over(self):
+        mode = {"prover": STUCK}
+        om = self.make(lambda role, view: mode["prover"] if role == "PROVER" else ACCEPT, max_expansions=0)
+        self.assertEqual(om.run(om.new_run("ROOT CLAIM")), "failed")
+        entry = om.library.find("ROOT CLAIM")[0]
+        self.assertEqual((entry["status"], entry["attempts"][0]["outcome"]), ("open", "stuck"))
+
+        mode["prover"] = {"files": {"counterexample.md": "n = 41"}, "submit": {"outcome": "refuted", "summary": "false"}}
+        self.seen.clear()
+        second = om.new_run("ROOT CLAIM")
+        self.assertEqual(om.run(second), "refuted")
+        view = next(v for _, role, v in self.seen if role == "PROVER")
+        self.assertIn("learned.md", view)  # the first run's dead end reached this run's prover
+        notes = om.tree(second).root["notes"]
+        self.assertTrue(any(n["kind"] == "library" and "induction fails at the step" in n["text"] for n in notes))
+
+        third = om.new_run("ROOT CLAIM")
+        self.assertEqual(om.run(third), "refuted")
+        self.assertEqual(self.jobs(om, third), 0)
+        self.assertEqual(om.tree(third).root["refutation"]["text"], "n = 41")
+
+    def test_runs_that_contradict_each_other_settle_nothing(self):
+        mode = {"prover": proved()}
+        om = self.make(lambda role, view: mode["prover"] if role == "PROVER" else ACCEPT)
+        self.assertEqual(om.run(om.new_run("ROOT CLAIM")), "proved")
+        mode["prover"] = {"files": {"counterexample.md": "n = 41"}, "submit": {"outcome": "refuted", "summary": "false"}}
+        self.assertEqual(om.run(om.new_run("ROOT CLAIM", fresh=True)), "refuted")
+        entry = om.library.find("ROOT CLAIM")[0]
+        self.assertTrue(entry["disputed"])
+        self.assertEqual(entry["status"], "proved")  # first result kept, flagged
+        third = om.new_run("ROOT CLAIM")
+        self.assertEqual(om.run(third), "refuted")  # worked out again, not taken from the library
+        self.assertEqual(self.jobs(om, third), 3)
+        self.assertTrue(any("disagree" in n["text"] for n in om.tree(third).root["notes"]))
+
+    def test_goals_settled_before_the_library_can_be_synced_into_it(self):
+        om = self.make(lambda role, view: proved() if role == "PROVER" else ACCEPT)
+        rid = om.new_run("ROOT CLAIM")
+        self.assertEqual(om.run(rid), "proved")
+        om.db.execute("DELETE FROM docs WHERE coll='library'")
+        tree = om.tree(rid)
+        tree.root.update(lib=None, published=False)
+        tree.save(tree.root)
+        self.assertEqual(om.sync_library(rid), 1)
+        self.assertEqual(om.sync_library(rid), 0)
+        self.assertEqual(om.library.find("ROOT CLAIM")[0]["status"], "proved")
+
+
+LEAN_TC = sorted(Path("~/.elan/toolchains").expanduser().glob("*/bin/lean"))
+
+
+@unittest.skipUnless(shutil.which("bwrap") and LEAN_TC, "needs bubblewrap and a Lean toolchain")
+class FormalLibraryTest(unittest.TestCase):
+    """The library on goals with a Lean statement: identity is the elaborated proposition."""
+
+    setUp, jobs = OrchestratorTest.setUp, OrchestratorTest.jobs
+
+    def make(self, policy, **search):
+        om = OrchestratorTest.make(self, policy, **search)
+        om.cfg.data["toolchains"] = {"lean": {"binds": [[str(LEAN_TC[-1].parent.parent), "/opt/lean"]],
+                                              "path": ["/opt/lean/bin"]}}
+        return Overmind(om.cfg, self.brains, echo=self.log.append)
+
+    PROOF = "theorem overmind_goal : ∀ a b : Nat, 0 < a → a < b → 0 < b := fun _ _ h k => Nat.lt_trans h k\n"
+
+    def policy(self, role, view):
+        if role == "PROVER":
+            return {"files": {"Proof.lean": self.PROOF, "proof.md": "By transitivity."},
+                    "submit": {"outcome": "proved", "summary": "done"}}
+        return ACCEPT
+
+    def test_a_kernel_checked_proof_is_reused_for_the_same_proposition_however_it_is_written(self):
+        om = self.make(self.policy)
+        first = om.new_run("Positivity passes upwards.", formal="∀ a b : Nat, 0 < a → a < b → 0 < b")
+        self.assertEqual(om.run(first), "proved")
+        self.assertEqual(om.tree(first).trust(), "formal")
+        self.assertEqual(self.jobs(om, first), 1)
+
+        # Other words, other variable names, other binder syntax: the same proposition.
+        same = om.new_run("If a is positive and below b then b is positive.",
+                          formal="∀ (x : Nat) (y : Nat), (0 < x) → (x < y) → 0 < y")
+        self.assertEqual(om.run(same), "proved")
+        self.assertEqual(self.jobs(om, same), 0)  # no model was asked; the kernel was
+        tree = om.tree(same)
+        self.assertEqual(tree.trust(), "formal")
+        self.assertTrue(tree.root["proof"]["library"].startswith("lean:"))
+        self.assertEqual(tree.root["lib"]["lean"], om.tree(first).root["lib"]["lean"])
+
+        # Hypotheses in another order and > for <: not the same term, so no proof for free --
+        # but the same normal form, so the prover is handed the proof to adapt.
+        self.seen.clear()
+        near = om.new_run("Rearranged.", formal="∀ a b : Nat, b > a → a > 0 → b > 0")
+        self.assertEqual(om.tree(near).root["lib"], None)
+        om.run(near, max_jobs=1)
+        root = om.tree(near).root
+        self.assertNotEqual(root["lib"]["lean"], tree.root["lib"]["lean"])
+        self.assertEqual(root["lib"]["norm"], tree.root["lib"]["norm"])
+        view = next(v for _, role, v in self.seen if role == "PROVER")
+        self.assertIn("learned.md", view)
+        self.assertTrue(any(n["kind"] == "library" and "Nat.lt_trans" in n["text"] for n in root["notes"]))
+
+    def test_a_stored_lean_proof_that_no_longer_checks_is_offered_for_repair_not_believed(self):
+        om = self.make(self.policy)
+        first = om.new_run("Positivity passes upwards.", formal="∀ a b : Nat, 0 < a → a < b → 0 < b")
+        self.assertEqual(om.run(first), "proved")
+        key = om.tree(first).root["lib"]["lean"]
+        entry = om.library.get(key)
+        entry["proof"]["lean"] = "theorem overmind_goal : True := trivial\n"  # as if the environment had moved on
+        om.library.c.put(entry)
+        self.seen.clear()
+        second = om.new_run("Again.", formal="∀ a b : Nat, 0 < a → a < b → 0 < b")
+        self.assertEqual(om.run(second), "proved")
+        self.assertEqual(self.jobs(om, second), 1)  # a prover had to do it
+        view = next(v for _, role, v in self.seen if role == "PROVER")
+        self.assertIn("rejected_proof.md", view)
+        self.assertNotIn("library", om.tree(second).root["proof"])
 
 
 if __name__ == "__main__":

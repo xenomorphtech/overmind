@@ -1,0 +1,17 @@
+[package]
+name = "overmind"
+version = "0.2.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2", features = ["json"] }
+rusqlite = { version = "0.38", features = ["bundled"] }
+tiny_http = "0.12"
+sha2 = "0.10"
+serde = { version = "1", features = ["derive"] }
+getrandom = "0.3"
+url = "2"
+tempfile = "3.27"

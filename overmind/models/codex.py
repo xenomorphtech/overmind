@@ -88,7 +88,7 @@ class Codex(Brain):
     def _stream(self, body: dict, progress) -> Reply:
         final, error = None, None
         deadline = time.monotonic() + self.call_timeout
-        with http_post(self.url, self._headers(), body, self.timeout, on_401=self._headers) as r:
+        with http_post(self.url, self._headers(), body, self.timeout, on_401=self._headers, route=self.route) as r:
             for raw in r:
                 if time.monotonic() > deadline:
                     raise ModelError(f"{self.name}: response exceeded {self.call_timeout}s and was cut off")

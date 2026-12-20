@@ -45,6 +45,7 @@ class Reply:
 class Brain:
     """One configured model.  Stateless: the full conversation is passed every call."""
 
+    route = None
     name: str = "?"
     efforts: list[str] = []  # thinking-effort levels this model accepts; empty = not adjustable
     default_effort: str | None = None
@@ -71,7 +72,7 @@ def parse_arguments(raw: str | dict | None) -> tuple[dict, str | None]:
 RETRY_STATUS = {408, 409, 425, 429, 500, 502, 503, 504, 520, 522, 524, 529}
 
 
-def http_post(url: str, headers: dict, body: dict, timeout: float = 900, attempts: int = 5, on_401=None):
+def http_post(url: str, headers: dict, body: dict, timeout: float = 900, attempts: int = 5, on_401=None, route=None):
     """POST JSON and return the open response.  Retries transient failures with
     backoff.  `on_401`, if given, returns fresh headers to retry once with."""
     data = json.dumps(body).encode()
@@ -79,7 +80,11 @@ def http_post(url: str, headers: dict, body: dict, timeout: float = 900, attempt
     for i in range(attempts):
         req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json", **headers})
         try:
-            return urllib.request.urlopen(req, timeout=timeout)
+            from ..routing import open_request
+            from ..operations import current
+            if current.get() is not None:
+                current.get().before_http()
+            return open_request(req, timeout, route() if route else "system")
         except urllib.error.HTTPError as e:
             detail = e.read().decode("utf-8", "replace")[:800]
             last = ModelError(f"HTTP {e.code} from {url}: {detail}")

@@ -53,7 +53,7 @@ class Tree:
         settings = db.coll("runs").get(run) or {}
         self.requirement = settings.get("requirement", "exact")
         self.evidence = settings.get("evidence")
-        self.capacity = min(settings.get("parallelism") or limits["workers"], limits["workers"])
+        self.capacity = settings.get("parallelism") or limits["workers"]
         self._goals, self._strats = db.coll("goals"), db.coll("strategies")
         self._memo = db.kv(f"transposition:{run}")
         self.goals = {g["id"]: g for g in self._goals.find({"run": run})}
@@ -93,6 +93,8 @@ class Tree:
             "proof": None, "refutation": None, "models": models or {}, "efforts": efforts or {},
             # Orchestration: exploration subtasks ordered for this goal, and the verdict "one worker can do it".
             "explorations": [], "explore_rounds": 0, "direct_ok": False,
+            # The library: this statement's keys there (set when first consulted), and whether its outcome was recorded.
+            "lib": None, "published": False,
         }
         self.goals[gid] = g
         self.save(g)

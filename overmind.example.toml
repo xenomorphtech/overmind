@@ -16,6 +16,13 @@ model = "gpt-6.2-astra"
 reasoning_effort = "high"
 # auth_file = "~/.codex/auth.json"
 
+# Any number of further models may be declared. Those not named under [roles] are not
+# used by default, but can be picked as orchestrator or sub-agent for a run.
+[models."astra-6.3"]
+backend = "codex"
+model = "gpt-6.3-astra"
+reasoning_effort = "high"         # default level; efforts = [...] overrides the selectable levels
+
 # ---- roles ------------------------------------------------------------------
 # Who may play each role, in preference order. The scheduler rotates through the
 # list per goal and per attempt; referees avoid the author's model when they can.
@@ -32,6 +39,7 @@ doc = "Lean 4 (`lean File.lean`)"   # one line shown to workers
 
 # ---- search -----------------------------------------------------------------
 [search]
+backlog = true  # offer free worker slots to the research backlog
 workers = 4
 max_depth = 3
 max_direct_attempts = 3
@@ -52,3 +60,8 @@ lean_timeout = 600
 
 [sandbox]
 network = false
+
+# ---- library ----------------------------------------------------------------
+# What earlier runs established, by statement. Every run records into it.
+[library]
+reuse = true    # settle goals from it (a stored Lean proof is re-checked first); `run --fresh` turns this off for one run

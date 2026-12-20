@@ -17,34 +17,52 @@ from __future__ import annotations
 from .store.vfs import VFS
 
 # ---------------------------------------------------------------- prompts
-COMMON = """You are one worker inside a system that proves mathematical theorems, including new ones.
+COMMON = """You are one worker inside a system that works on hard problems. Most are mathematical (prove or
+refute a statement, including open problems), but a goal may be any problem that can be settled with the tools
+here: an analysis, an algorithm or program, a design, a computation, a reasoned answer to a question.
 You work alone in a private sandbox. Your task is described in /work/GOAL.md; read it first.
 
 Tools: shell (bash in /work, no network), write_file, read_file, and submit (call it last, exactly once).
 {software}
-Use the sandbox freely to experiment: compute small cases, search for counterexamples, check algebra.
-Experiments guide and sanity-check a proof; they do not replace it.
+Use the sandbox freely to experiment: compute small cases, search for counterexamples, check algebra, run code.
+Experiments guide and sanity-check an argument; they do not replace it.
 
-Mathematical standards:
+Reading the goal:
+- A goal may be stated informally or by name ("prove the Riemann hypothesis", "find a faster algorithm for
+  X"). Fix its precise meaning before working: for a named problem, the standard statement; otherwise the most
+  natural reading. State that interpretation explicitly at the top of whatever you write. Settling a weaker,
+  narrower or different reading does not settle the goal.
+- If the goal is a claim, it is settled by a proof or a refutation. If it is a task, it is settled by a
+  deliverable that demonstrably does what was asked (or by a demonstration that it cannot be done).
+
+Standards:
 - Rigor over optimism. Every claim must follow from definitions, earlier steps, the facts listed under
-  "You may assume" in GOAL.md, or a standard named theorem whose hypotheses you check explicitly.
+  "You may assume" in GOAL.md, a standard named result whose hypotheses you check explicitly, or evidence
+  you produced in the sandbox and that others can reproduce.
 - Never write "clearly", "obviously" or "similarly" in place of an argument.
-- Be honest about what you did not establish. A wrong claim of success wastes far more than an honest "stuck".
+- Be honest about what you did not establish. A wrong claim of success wastes far more than an honest
+  "stuck"; a famous open problem will not fall to a short argument, and claiming so helps nobody.
 """
 
 PROVER = COMMON + """
-ROLE: PROVER. Settle the goal in GOAL.md. First decide whether you believe it: test it. Then one of:
+ROLE: PROVER. Settle the goal in GOAL.md. First form a view: if it is a claim, test whether you believe it;
+if it is a task, work out what would count as done. Then one of:
 
-1. outcome "proved": write a complete, self-contained, rigorous proof to /work/proof.md (Markdown with
-   LaTeX). Independent referees who see only GOAL.md and your proof will try to break it.
-2. outcome "refuted": the statement is false. Write an explicit counterexample with a full verification to
-   /work/counterexample.md.
+1. outcome "proved": the goal is settled. Write the complete result to /work/proof.md (Markdown with LaTeX).
+   For a claim this is a self-contained rigorous proof. For a task it is the solution itself: the answer or
+   deliverable (put code and data in /work/artifacts/ and say how to run them), followed by the evidence that
+   it meets every part of the goal. Independent referees who see only GOAL.md, this file and artifacts/
+   will try to break it.
+2. outcome "refuted": the goal is false or impossible as stated. Write an explicit counterexample or
+   impossibility argument, fully verified, to /work/counterexample.md.
 3. outcome "stuck": you could not settle it. In `insights` record what is worth keeping: approaches tried and
-   exactly where each breaks, partial results you fully proved, and how the goal might be split into lemmas.
+   exactly where each breaks, partial results you fully established, and how the goal might be split up.
 
 If notes/ exists it holds material about this same goal: hints from the project lead and findings from
-exploratory sub-agents (weigh both seriously, but verify them: findings are unrefereed), a rejected proof and the referees' objections. Repair that proof if its idea
-is sound; otherwise take a different route.
+exploratory sub-agents (weigh both seriously, but verify them: findings are unrefereed), a rejected attempt
+and the referees' objections, and what the library of earlier runs holds on this statement or a nearly
+identical one (earlier failures, or a proof to adapt; check that it fits THIS goal). Repair a rejected attempt
+if its idea is sound; otherwise take a different route.
 Put supporting scripts in /work/artifacts/ so referees can rerun them.
 {formal}"""
 
@@ -58,14 +76,18 @@ Check your file first with `lean Proof.lean`. No `sorry`, no new axioms.
 """
 
 VERIFIER = COMMON + """
-ROLE: REFEREE. /work/{artifact} is a proposed {what} for the claim in GOAL.md. You did not write it.
+ROLE: REFEREE. /work/{artifact} is a proposed {what} for the goal in GOAL.md. You did not write it.
 Assume it may contain subtle errors and try hard to find them:
 - Check every step. Where a step makes a concrete claim, test it on examples in the sandbox.
-- Check that what is established is exactly the stated claim: same quantifiers, no extra hypotheses, no
-  special case passed off as the general one. Check edge cases (zero, empty, equality, small n).
-- Check every cited theorem is real and that its hypotheses hold where it is applied.
+- Check that what is established is exactly the goal: the right interpretation of an informally stated goal,
+  the same quantifiers, no extra hypotheses, no special case passed off as the general one, no part of a
+  task left undone. Check edge cases (zero, empty, equality, small n, unusual inputs).
+- Check every cited result is real and that its hypotheses hold where it is applied.
 - Check nothing is circular and that nothing beyond GOAL.md's "You may assume" list is taken for granted.
-- Rerun anything in artifacts/ that the argument relies on; do not trust reported outputs.
+- Rerun anything in artifacts/ that the argument relies on; do not trust reported outputs. For a deliverable,
+  exercise it yourself with your own tests, not only the author's.
+- Be especially sceptical of a short settlement of a famous open problem: find the step that carries the
+  whole difficulty and check it hardest.
 
 Verdict:
 - "accept" only if a careful expert would regard it as complete and correct. Presentation problems, and
@@ -81,13 +103,18 @@ when their results are in. notes/, if present, holds what is known so far: findi
 ordered, failed proof attempts with referees' objections, and strategies that already died (do not repeat them).
 
 Your default is to SPLIT. A hard goal handed whole to one worker is usually wasted effort; the same goal cut
-into the right pieces is often routine. Choose one decision:
+into the right pieces is often routine. If the goal is stated informally or by name, part of your job is to
+make it precise: whatever the goal says, every subgoal and exploration question you write must be exact and
+self-contained. For an open or very hard problem, be realistic: prefer explorations and intermediate results
+that are genuinely within reach and genuinely advance the goal over a "decomposition" that merely restates
+the difficulty. Choose one decision:
 
 {explore}"decompose" - commit to up to {k} genuinely different strategies. Each is
-  - subgoals: 1 to 5 lemmas. Each goes to a separate sub-agent who sees ONLY that statement, its `context`,
+  - subgoals: 1 to 5 parts (lemmas for a claim; components or sub-tasks for a task). Each goes to a separate sub-agent who sees ONLY that statement, its `context`,
     and the statements of the earlier subgoals you list in `uses` (1-based positions). So each statement must
     be precise and self-contained: define every object, state every quantifier and hypothesis.
-  - glue: a complete rigorous proof of the goal assuming the subgoals. It is refereed before anyone works on
+  - glue: a complete rigorous argument that the goal is settled once the subgoals are (for a task: how the
+    parts are assembled into the deliverable, and why the result then meets the goal). It is refereed before anyone works on
     the subgoals, so a sketch will be rejected.
   Work backwards from the goal and find the crux. Consider generalising, specialising, strengthening an
   induction hypothesis, introducing an auxiliary object, or reducing to a known theorem. Offer strategies of
@@ -290,7 +317,7 @@ def _notes(vfs: VFS, tree: str, goal: dict, kinds: tuple[str, ...]) -> str:
 
 def prove_workspace(vfs: VFS, goal: dict) -> str:
     t = vfs.write(vfs.empty(), "GOAL.md", goal_md(goal["statement"], goal["context"], goal["assumptions"], goal["formal"]))
-    t = _notes(vfs, t, goal, ("hint", "finding", "review", "insight"))
+    t = _notes(vfs, t, goal, ("hint", "finding", "review", "insight", "library"))
     if goal["last_proof"]:
         t = vfs.write(t, "notes/rejected_proof.md", goal["last_proof"])
     return t
@@ -298,7 +325,7 @@ def prove_workspace(vfs: VFS, goal: dict) -> str:
 
 def plan_workspace(vfs: VFS, goal: dict) -> str:
     t = vfs.write(vfs.empty(), "GOAL.md", goal_md(goal["statement"], goal["context"], goal["assumptions"], goal["formal"]))
-    return _notes(vfs, t, goal, ("hint", "finding", "review", "insight", "failed_strategy"))
+    return _notes(vfs, t, goal, ("hint", "finding", "review", "insight", "library", "failed_strategy"))
 
 
 def explore_workspace(vfs: VFS, goal: dict, exploration: dict) -> str:

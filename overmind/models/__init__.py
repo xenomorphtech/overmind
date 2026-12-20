@@ -6,11 +6,15 @@ from .openai_chat import OpenAIChat
 BACKENDS = {"openai_chat": OpenAIChat, "codex": Codex}
 
 
-def build(name: str, cfg: dict) -> Brain:
+def build(name: str, cfg: dict, home=None) -> Brain:
     backend = cfg.get("backend")
     if backend not in BACKENDS:
         raise ModelError(f"model {name}: unknown backend {backend!r} (known: {', '.join(BACKENDS)})")
-    return BACKENDS[backend](name, cfg)
+    brain = BACKENDS[backend](name, cfg)
+    if home is not None:
+        from ..routing import route_for
+        brain.route = route_for(home, name, cfg)
+    return brain
 
 
 __all__ = ["Brain", "ModelError", "Reply", "ToolCall", "Mock", "build", "BACKENDS"]

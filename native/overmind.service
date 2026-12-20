@@ -1,0 +1,22 @@
+[Unit]
+Description=Overmind research service
+After=network.target
+
+[Service]
+Type=simple
+User=codex
+WorkingDirectory=@DIRECTORY@
+Environment=OVERMIND_LEAN_ROOT=@DIRECTORY@/lean
+ExecStart=@DIRECTORY@/overmind serve state
+Restart=on-failure
+RestartSec=2
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=@DIRECTORY@/state
+RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

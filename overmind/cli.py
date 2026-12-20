@@ -1,9 +1,10 @@
-"""Command line interface."""
+"""Coordinate agents, run proof searches and catalog research."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import signal
 import subprocess
 import sys
@@ -14,6 +15,7 @@ from . import neon
 from .config import Config, default_home, read_env_file
 from .orchestrator import Overmind
 from .report import report
+from .research import KINDS
 from .sandbox import Jail, Toolchain
 
 
@@ -35,6 +37,9 @@ def _section(name: str, d: dict) -> str:
         else:
             lines.append(f"{k} = {_toml(v)}")
     return "\n".join(lines) + "\n"
+
+
+CODEX_EXTRA = {"astra-6.3": "gpt-6.3-astra", "sol-6.2": "gpt-6.2-sol", "sol-6.1": "gpt-6.1-sol"}
 
 
 def cmd_init(args) -> int:
@@ -63,6 +68,11 @@ def cmd_init(args) -> int:
         out.append(_section("models.codex", {"backend": "codex", "model": model, "reasoning_effort": "high"}))
         models.append("codex")
         print(f"model codex: ChatGPT login found in ~/.codex/auth.json (model {model})")
+        # Further Codex models, offered in the team pickers but not part of the default rotation.
+        extra = [n for n, m in CODEX_EXTRA.items() if m != model]
+        for name in extra:
+            out.append(_section(f"models.{name}", {"backend": "codex", "model": CODEX_EXTRA[name], "reasoning_effort": "high"}))
+        print(f"also selectable per run: {', '.join(extra)}")
     if not models:
         print("no model credentials found; add [models.*] sections by hand")
     out.append("# Who may play each role, in preference order. Referees avoid the author's model.\n"
@@ -149,20 +159,29 @@ def cmd_doctor(args) -> int:
     finally:
         jail.destroy()
     print("models:")
-    from .models import ModelError, build
+    from .models import ModelError
+    from . import operations
+    om = Overmind(cfg)
 
     tool = [{"name": "answer", "description": "give the answer",
              "parameters": {"type": "object", "properties": {"n": {"type": "integer"}}, "required": ["n"]}}]
     for name, mcfg in cfg["models"].items():
         try:
             t0 = time.monotonic()
-            rep = build(name, mcfg).complete("Be brief.", [{"role": "user", "text": "Call answer with 6*7."}], tool)
+            key = operations.provider(name, mcfg)
+            permit = operations.acquire(om, key)
+            if not permit:
+                raise ModelError(f"{key} rate or concurrency limit reached")
+            brain = om.brains[name]
+            with permit.hold():
+                rep = brain.complete("Be brief.", [{"role": "user", "text": "Call answer with 6*7."}], tool)
+                permit.record(sum(rep.usage.get(k, 0) for k in ("input", "output")))
             good = bool(rep.tool_calls) and rep.tool_calls[0].arguments.get("n") == 42
-            brain = build(name, mcfg)
             efforts = f"; effort levels: {', '.join(brain.efforts)}" if brain.efforts else "; effort not adjustable"
             line(good, name, f"{mcfg['model']} answered in {time.monotonic() - t0:.1f}s{efforts}")
-        except ModelError as e:
-            line(False, name, str(e)[:300])
+        except (ModelError, operations.Deferred) as e:
+            line(False, name, str(e)[:300] or "Provider rate limit reached")
+    om.db.close()
     print("roles:")
     for role, names in cfg["roles"].items():
         line(bool(names), role, ", ".join(names))
@@ -207,7 +226,7 @@ def cmd_run(args) -> int:
                 raise SystemExit(f"unknown model {n!r}")
     om = Overmind(cfg, verbose=args.verbose)
     rid = om.new_run(statement.strip(), context, formal, models, args.difficulty, args.plan_first,
-                     _parse_team(args.orchestrator, args.subagents), requirement=args.requirement,
+                     _parse_team(args.orchestrator, args.subagents), args.fresh, requirement=args.requirement,
                      parallelism=args.parallelism, evidence=Path(args.evidence).read_text() if args.evidence else "")
     return _drive(om, rid, args)
 
@@ -236,6 +255,184 @@ def cmd_runs(args) -> int:
     for r in om.runs.find(order="created"):
         when = time.strftime("%Y-%m-%d %H:%M", time.localtime(r["created"]))
         print(f"{r['id']}  {when}  {r['status']:<8} {r['jobs']:>3} tasks  {' '.join(r['statement'].split())[:80]}")
+    return 0
+
+
+def cmd_transfer(args) -> int:
+    registry = Overmind(Config.load(args.config)).research
+    if not registry.remote:
+        raise ValueError("Configure remote.toml in your Overmind home. See overmind docs.")
+    print(json.dumps(registry.remote.transfer(registry, args.cmd, args.run)))
+    return 0
+
+
+def cmd_backlog(args):
+    from .backlog import cli_request
+    registry = Overmind(Config.load(args.config)).research
+    request = cli_request(args)
+    path = getattr(args, "receipt", None)
+    if path:
+        try:
+            with open(path, "x", opener=lambda name, flags: os.open(name, flags, 0o600)) as f:
+                try:
+                    result = registry.graph(**request)
+                except (ValueError, RuntimeError, KeyError):
+                    path.unlink()
+                    raise
+                if result:
+                    json.dump(result.pop("receipt"), f)
+                else:
+                    path.unlink()
+        except FileExistsError:
+            raise ValueError("Choose a new receipt file") from None
+    else:
+        result = registry.graph(**request)
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
+def cmd_frontier(args):
+    from .frontier import request
+    registry = Overmind(Config.load(args.config)).research
+    print(json.dumps(registry.graph(**request(args)), ensure_ascii=False))
+    return 0
+
+
+def cmd_graph(args):
+    from .graph import request
+    registry = Overmind(Config.load(args.config)).research
+    print(json.dumps(registry.graph(**request(args)), ensure_ascii=False))
+    return 0
+
+
+def cmd_reserve(args) -> int:
+    registry = Overmind(Config.load(args.config)).research
+    if args.receipt:
+        try:
+            with open(args.receipt, "x", opener=lambda path, flags: os.open(path, flags, 0o600)) as f:
+                try:
+                    slot = registry.reserve(args.run, args.namespace, args.start_at)
+                except (ValueError, RuntimeError):
+                    args.receipt.unlink()
+                    raise
+                json.dump(slot, f)
+        except FileExistsError:
+            raise ValueError("Choose a new receipt file for each reservation") from None
+        del slot["token"]
+    else:
+        slot = registry.reserve(args.run, args.namespace, args.start_at)
+    print(json.dumps(slot))
+    return 0
+
+
+def cmd_register(args) -> int:
+    token = None
+    if args.receipt:
+        slot = json.loads(args.receipt.read_text())
+        if not isinstance(slot, dict) or not slot.get("token"):
+            raise ValueError("Invalid slot receipt")
+        if args.key or args.run:
+            raise ValueError("The receipt already specifies the key and run")
+        args.run, args.key, token = slot["run"], slot["key"], slot["token"]
+    elif not args.key or not args.run:
+        raise ValueError("Supply a reservation receipt or a key and --run")
+    registry = Overmind(Config.load(args.config)).research
+    files = {path.name: path.read_bytes().decode() for path in args.file}
+    if len(files) != len(args.file):
+        raise ValueError("Duplicate file name")
+    receipt = registry.register(args.run, args.key, args.summary, args.description.read_bytes().decode(),
+                               args.theorem and args.theorem.read_bytes().decode(),
+                               args.lean and args.lean.read_bytes().decode(), args.tag, token=token, files=files)
+    print(json.dumps(receipt))
+    return 0
+
+
+def cmd_research(args) -> int:
+    om = Overmind(Config.load(args.config))
+    registry = om.research
+    if args.sync:
+        for run in om.runs.find():
+            rid = run["id"]
+            if args.run and args.run != rid:
+                continue
+            lock = om.lock(rid)
+            if lock is None:
+                print(f"Skipping active run {rid}", file=sys.stderr)
+                continue
+            with lock:
+                registry.sync(om.tree(rid), om.vfs)
+        return 0
+    if args.show:
+        sys.stdout.write(registry.read(args.show, args.run))
+        return 0
+    if args.export:
+        if args.after is not None:
+            raise ValueError("Export uses current records only")
+        try:
+            args.export.mkdir(parents=True)
+        except FileExistsError:
+            raise ValueError("Choose a new directory for the export") from None
+    rows = registry.find(args.run, kind=args.kind, status=args.status, tag=args.tag, prefix=args.prefix,
+                         query=args.query, after=args.after, limit=args.limit or (-1 if args.export else 100))
+    for row in rows:
+        if args.export and row["sha256"]:
+            dest = args.export / row["run"] / (row["path"] + ".md")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(om.cas.get(row["sha256"]))
+            for name, digest in row["files"].items():
+                dest.with_suffix("").mkdir(exist_ok=True)
+                (dest.with_suffix("") / name).write_bytes(om.cas.get(digest))
+        print(json.dumps(row, ensure_ascii=False))
+    return 0
+
+
+def cmd_library(args) -> int:
+    om = Overmind(Config.load(args.config))
+    lib = om.library
+    if args.sync:
+        for r in om.runs.find(order="created"):
+            n = om.sync_library(r["id"])
+            print(f"{r['id']}  " + ("is being worked on; skipped" if n is None else f"{n} settled goals recorded"))
+        return 0
+    if args.show:
+        found = [lib.get(args.show)] if lib.get(args.show) else lib.find(args.show)
+        if len(found) != 1:
+            raise SystemExit(f"{len(found)} entries match {args.show!r}")
+        e = found[0]
+        tag = e["status"].upper() + (f"/{e['trust']}" if e["trust"] else "") + (" DISPUTED" if e["disputed"] else "")
+        print(f"{e['id']}  [{tag}]" + (f"  {e['env_label']}" if e["env_label"] else ""))
+        print(f"\n{e['statement'].strip()}")
+        if e.get("context"):
+            print(f"\ncontext: {e['context'].strip()}")
+        for a in e.get("assumptions") or []:
+            print(f"assuming: {a.strip()}")
+        if e["formal"]:
+            print(f"\nLean: {e['formal'].strip()}")
+        if e["norm"]:
+            same = [x["id"] for x in lib.similar(e["env"], e["norm"], e["id"])]
+            print(f"normal form {e['norm']}" + (f"; also proved in that form: {', '.join(same)}" if same else ""))
+        for src in e["sources"]:
+            print(f"{src['status']}/{src['trust']} by run {src['run']} goal {src['goal']}"
+                  + (" (reused from here)" if src.get("reused") else ""))
+        for d in e["disputes"]:
+            print(f"CONTRADICTED: {d['status']}/{d['trust']} by run {d['run']} goal {d['goal']}")
+        for a in e["attempts"]:
+            print(f"\nattempt {a['attempt']} by {a['model']}" + (f" ({a['effort']})" if a["effort"] else "")
+                  + f" in run {a['run']}: {a['outcome']}\n  {' '.join(a['detail'].split())[:400]}")
+        body = e["proof"] or e["refutation"]
+        if body:
+            print(f"\n--- {'proof' if e['proof'] else 'counterexample'} by {body['author']} ---\n")
+            print((body.get("text") or "").strip())
+            if body.get("lean"):
+                print(f"\n```lean\n{body['lean'].strip()}\n```")
+        return 0
+    entries = lib.find(args.query, args.status)
+    for e in entries:
+        tag = e["status"] + (f"/{e['trust']}" if e["trust"] else "") + ("!" if e["disputed"] else "")
+        what = e["formal"] if e["kind"] == "lean" else e["statement"]
+        print(f"{e['id'][:17]}  {tag:<15} {len(e['attempts']):>2} failed  {' '.join(what.split())[:80]}")
+    count = lambda st: sum(e["status"] == st for e in entries)
+    print(f"\n{len(entries)} statements: {count('proved')} proved, {count('refuted')} refuted, {count('open')} open")
     return 0
 
 
@@ -376,10 +573,29 @@ def cmd_passwd(args) -> int:
     return 0
 
 
+GUIDE = Path(__file__).resolve().with_name("GUIDE.md")
+
+
+def cmd_docs(args) -> int:
+    if args.path:
+        print(GUIDE)
+    else:
+        sys.stdout.write(GUIDE.read_text(encoding="utf-8"))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(prog="overmind", description=__doc__)
+    p = argparse.ArgumentParser(
+        prog="overmind", description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=f"Agent workflow and features — run 'overmind docs' or read\n{GUIDE}",
+    )
     p.add_argument("--config", help="extra config file (overrides the defaults)")
     sub = p.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("docs", help="print GUIDE.md with agent workflows and features")
+    s.add_argument("--path", action="store_true", help="print the absolute path to GUIDE.md")
+    s.set_defaults(fn=cmd_docs)
 
     s = sub.add_parser("init", help="detect models and toolchains, write the config")
     s.add_argument("--mathlib", help="a Lean project directory with Mathlib already built")
@@ -394,7 +610,7 @@ def main(argv: list[str] | None = None) -> int:
         s.add_argument("--max-minutes", type=float, help="stop after this much wall time")
         s.add_argument("-v", "--verbose", action="store_true", help="print every tool call workers make")
 
-    s = sub.add_parser("run", help="start proving a statement")
+    s = sub.add_parser("run", help="start working on a problem: a statement to prove, an open problem, or a task")
     s.add_argument("statement", nargs="?")
     s.add_argument("--file", help="read the statement from a file")
     s.add_argument("--context", help="definitions and background")
@@ -413,6 +629,8 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--parallelism", type=int, help="maximum simultaneous jobs for this run")
     s.add_argument("--plan-first", action="store_true",
                    help="skip direct attempts on the root; decompose it immediately")
+    s.add_argument("--fresh", action="store_true",
+                   help="work everything out again: do not settle goals from the library of earlier runs")
     budget(s)
     s.set_defaults(fn=cmd_run)
 
@@ -422,7 +640,73 @@ def main(argv: list[str] | None = None) -> int:
     s.set_defaults(fn=cmd_resume)
 
     sub.add_parser("runs", help="list runs").set_defaults(fn=cmd_runs)
-    s = sub.add_parser("delete", help="delete runs and everything recorded for them")
+    for name, help_text in [("push", "upload missing catalog revisions and objects"),
+                            ("pull", "download missing catalog revisions and objects"),
+                            ("sync", "push then pull research with the configured remote")]:
+        s = sub.add_parser(name, help=help_text)
+        s.add_argument("--run", help="limit transfer to one channel")
+        s.set_defaults(fn=cmd_transfer)
+
+    from .graph import arguments
+    arguments(sub, cmd_graph)
+    from .frontier import arguments as frontier_arguments
+    frontier_arguments(sub, cmd_frontier)
+    from .backlog import arguments as backlog_arguments
+    backlog_arguments(sub, cmd_backlog)
+    s = sub.add_parser("experiment", help="reserve a global experiment ID")
+    experiment = s.add_subparsers(required=True)
+    wait = experiment.add_parser("wait", help="queue a continuation once a request is satisfied")
+    wait.add_argument("source")
+    wait.add_argument("--on", dest="key", required=True)
+    wait.add_argument("--continuation")
+    wait.add_argument("--actor", default=os.getenv("OVERMIND_ACTOR", "default"))
+    wait.set_defaults(fn=cmd_backlog, op="wait")
+    s = experiment.add_parser("new")
+    s.add_argument("--run")
+    s.add_argument("--start-at", type=int, default=1)
+    s.add_argument("--receipt", type=Path)
+    s.set_defaults(fn=cmd_reserve, namespace="T")
+
+    s = sub.add_parser("reserve", help="reserve a theory number before ideation")
+    s.add_argument("namespace", nargs="?", default="T")
+    s.add_argument("--run", help="channel (defaults to the new key)")
+    s.add_argument("--start-at", type=int, default=1, help="minimum number to allocate")
+    s.add_argument("--receipt", type=Path, help="save private receipt in a new file instead of stdout")
+    s.set_defaults(fn=cmd_reserve)
+
+    s = sub.add_parser("register", help="register research and source files")
+    s.add_argument("key", nargs="?")
+    s.add_argument("--run", help="run ID or external problem channel")
+    s.add_argument("--receipt", type=Path, help="use a saved reservation instead of key and --run")
+    s.add_argument("--summary", required=True)
+    for field in ("description", "theorem", "lean"):
+        s.add_argument("--" + field, required=field == "description", type=Path)
+    s.add_argument("--file", type=Path, action="append", default=[], help="attach a UTF-8 file (repeatable)")
+    s.add_argument("--tag", action="append", default=[])
+    s.set_defaults(fn=cmd_register)
+
+    s = sub.add_parser("research", help="search research, read descriptions or replay a run channel")
+    s.add_argument("query", nargs="?", help="case-insensitive literal text")
+    s.add_argument("--run")
+    s.add_argument("--kind", choices=KINDS)
+    s.add_argument("--status")
+    s.add_argument("--tag")
+    s.add_argument("--prefix")
+    s.add_argument("--limit", type=int, help="default 100, unlimited for export")
+    s.add_argument("--after", type=int, help="replay changes after this sequence number")
+    mode = s.add_mutually_exclusive_group()
+    mode.add_argument("--show", metavar="SHA256")
+    mode.add_argument("--export", type=Path, help="write matching Markdown files under a new directory")
+    mode.add_argument("--sync", action="store_true", help="backfill older runs")
+    s.set_defaults(fn=cmd_research)
+
+    s = sub.add_parser("library", help="what earlier runs established, by statement: list, search, inspect")
+    s.add_argument("query", nargs="?", help="list only statements containing this text")
+    s.add_argument("--status", choices=["proved", "refuted", "open"])
+    s.add_argument("--show", metavar="KEY", help="one entry in full: sources, failed attempts, the proof (a key prefix will do)")
+    s.add_argument("--sync", action="store_true", help="record the settled goals of runs made before the library existed")
+    s.set_defaults(fn=cmd_library)
+    s = sub.add_parser("delete", help="delete runs, keeping library and research records")
     s.add_argument("runs", nargs="+")
     s.set_defaults(fn=cmd_delete)
     s = sub.add_parser("status", help="show a run's goal tree")

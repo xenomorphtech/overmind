@@ -5,7 +5,7 @@
 A small JSON API over the same database the CLI uses, plus one static page.
 The server never mutates a goal tree itself while a driver is running: every
 change goes through Overmind.command(), which the driver applies on its own
-thread.  Runs started from the UI are driven by threads of this process; runs
+tick. Runs started from the UI share a cooperative dispatcher. Runs
 driven by a CLI process elsewhere are shown and steered just the same.
 
 Because the UI can start model work, every API call must carry a per-process
@@ -22,12 +22,12 @@ import time
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 
 from .auth import COOKIE, LOGIN_PAGE, SESSION_SECONDS, Auth
 from .config import Config
 from .orchestrator import Overmind
-from . import neon
+from . import neon, operations
 from .report import report
 from .tree import PROVED, Tree
 
@@ -43,21 +43,66 @@ class ApiError(Exception):
 
 class App:
     def __init__(self, cfg: Config, factory=None):
-        """`factory()` builds an Overmind; each driver thread gets its own (own DB connection)."""
+        """`factory()` builds an Overmind; each run owns a connection while active."""
         self.cfg = cfg
         self.factory = factory or (lambda: Overmind(cfg, echo=lambda line: None))
         self.om = self.factory()
         self.reviews = {}
         self.review_lock = threading.Lock()
         self.token = secrets.token_urlsafe(24)
-        self.drivers: dict[str, threading.Thread] = {}
+        self.drivers: dict[str, operations.Driver] = {}
+        self.hub = operations.Hub()
+        self.start_lock = threading.Lock()
 
     # ---------------------------------------------------------------- reads
     def driving(self, rid: str) -> bool:
+        driver = self.drivers.get(rid)
+        if driver and driver.is_alive():
+            return True
         lock = self.om.lock(rid)
         if lock:
             lock.close()
         return lock is None
+
+    def work(self):
+        from .backlog import Backlog
+        om = self.om
+        queue = Backlog(None, None, snapshot=om.research)
+        limits = operations.limits(om.cfg)
+        workers, streams = {}, []
+        providers = limits["providers"]
+        for key, value in providers.items():
+            rpm, tokens = operations.usage(om.db, key, time.time())
+            value.update(used=rpm, tokens=tokens, active=0, waiting=0)
+        for a in om.attempts.find({"status": "running"}, order="started"):
+            if not self.driving(a["run"]):
+                continue
+            run = om.runs.get(a["run"]) or {}
+            phase = a.get("phase", "ready")
+            op = om.operations.get(a["operation"]) if a.get("operation") else None
+            info = dict(run=a["run"], attempt=a["id"], stream=a.get("stream"), model=a["model"],
+                        kind=a.get("next", a["kind"]), phase=phase, provider=a.get("provider"),
+                        started=op["started"] if op else a["started"],
+                        request=run.get("request"), title=run.get("statement", ""))
+            streams.append(info)
+            if phase == "compute" and a.get("slot"):
+                workers[a["slot"]] = info
+            if phase in ("inference", "waiting_provider") and a.get("provider") in providers:
+                providers[a["provider"]]["active" if phase == "inference" else "waiting"] += 1
+        items = []
+        for item in queue.ranked():
+            key = item["id"]
+            state = item["status"]
+            if state == "open":
+                state = "queued" if queue.eligible(item) else "waiting" if "children" in item else "standby"
+            elif state == "paused" and item.get("recover_at"):
+                state = "recovering"
+            items.append(dict(id=key, title=item["title"], status=state, run=item.get("run"),
+                              priority=item["priority"], demand=len(queue.demand[key])))
+        from .frontier import snapshots
+        return dict(frontiers=None if om.research.remote else snapshots(om.research),
+                    workers=workers, capacity=limits["compute"], streams=streams, providers=providers, items=items,
+                    automatic=bool(om.cfg.search.get("backlog", True) and om.brains and not om.research.remote))
 
     def runs(self) -> list[dict]:
         out = self.om.runs.find(order="-created")
@@ -75,6 +120,8 @@ class App:
         live = om.db.kv(f"live:{rid}")
         for a in running:
             state = live.get(a["id"]) or {}
+            if a.get("phase", "").startswith("waiting_"):
+                state["phase"] = a["phase"]
             a["live"] = {k: v for k, v in state.items() if k != "recent"}  # the transcript is fetched on demand
             rows = om.db.execute(
                 "SELECT body FROM events WHERE run=? AND kind='step' AND json_extract(body,'$.job')=? "
@@ -213,7 +260,7 @@ class App:
             raise ApiError(400, "a statement is required")
         rid = self.om.new_run(statement, str(body.get("context", "")), (body.get("formal") or "").strip() or None,
                               None, int(body.get("difficulty") or 6), bool(body.get("plan_first")), body.get("team"),
-                              requirement=body.get("requirement", "exact"), parallelism=body.get("parallelism"),
+                              bool(body.get("fresh")), requirement=body.get("requirement", "exact"), parallelism=body.get("parallelism"),
                               evidence=body.get("evidence", ""))
         return {"run": rid}
 
@@ -240,14 +287,21 @@ class App:
         def drive():
             om = self.factory()
             try:
-                om.run(rid, max_jobs, max_minutes)
+                yield from om.drive(rid, max_jobs, max_minutes)
             except Exception as e:  # surfaced in the run's event log
                 om.db.log(rid, "driver_error", msg=f"driver stopped: {type(e).__name__}: {e}")
-                om.runs.update(rid, status="paused")
+                lock = om.lock(rid)
+                if lock:
+                    with lock:
+                        om.runs.update(rid, status="interrupted")
+            finally:
+                if om is not self.om:
+                    om.close_driver()
 
-        t = threading.Thread(target=drive, name=f"driver-{rid}", daemon=True)
-        self.drivers[rid] = t
-        t.start()
+        with self.start_lock:
+            if self.driving(rid):
+                raise ApiError(409, "this run is already being worked on")
+            self.drivers[rid] = self.hub.add(drive())
         return {"started": True}
 
     def command(self, rid: str, body: dict) -> dict:
@@ -315,15 +369,16 @@ def make_handler(app: App, allowed_hosts: set[str], auth: Auth | None = None, be
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
 
-        def handle_auth(self, method: str, path: str) -> bool:
+        def handle_auth(self, method: str, path: str, suffix: str) -> bool:
             """Serve /login and /logout.  Returns True if the request was handled."""
+            login_page = LOGIN_PAGE.replace('action="/login"', f'action="/login{suffix}"')
             if path == "/logout" and method == "POST":
                 self.redirect("/login", "", 0)
             elif path == "/login" and method == "GET":
                 if self.signed_in():
-                    self.redirect("/")
+                    self.redirect("/" + suffix)
                 else:
-                    self.send(200, LOGIN_PAGE.replace("__ERROR__", ""), "text/html")
+                    self.send(200, login_page.replace("__ERROR__", ""), "text/html")
             elif path == "/login" and method == "POST":
                 raw = self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 4096)).decode("utf-8", "replace")
                 password = parse_qs(raw).get("password", [""])[0]
@@ -333,9 +388,9 @@ def make_handler(app: App, allowed_hosts: set[str], auth: Auth | None = None, be
                 except PermissionError as e:
                     cookie, error = None, str(e).capitalize() + "."
                 if cookie:
-                    self.redirect("/", cookie, SESSION_SECONDS)
+                    self.redirect("/" + suffix, cookie, SESSION_SECONDS)
                 else:
-                    self.send(429 if "many" in error else 401, LOGIN_PAGE.replace("__ERROR__", html.escape(error)), "text/html")
+                    self.send(429 if "many" in error else 401, login_page.replace("__ERROR__", html.escape(error)), "text/html")
             else:
                 return False
             return True
@@ -344,9 +399,10 @@ def make_handler(app: App, allowed_hosts: set[str], auth: Auth | None = None, be
             pass
 
         def send(self, status: int, body, ctype: str = "application/json"):
-            data = body.encode() if isinstance(body, str) else json.dumps(body, ensure_ascii=False).encode()
+            data = body if isinstance(body, bytes) else (
+                body.encode() if isinstance(body, str) else json.dumps(body, ensure_ascii=False).encode())
             self.send_response(status)
-            self.send_header("Content-Type", ctype + "; charset=utf-8")
+            self.send_header("Content-Type", ctype if isinstance(body, bytes) else ctype + "; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
@@ -361,12 +417,15 @@ def make_handler(app: App, allowed_hosts: set[str], auth: Auth | None = None, be
             try:
                 if self.headers.get("Host", "") not in allowed_hosts:
                     raise ApiError(403, "unexpected Host header")
-                if auth and self.handle_auth(method, url.path):
+                suffix = "?" + urlencode({"catalog": q["catalog"][:240]}) if "catalog" in q else ""
+                if auth and self.handle_auth(method, url.path, suffix):
                     return
                 if not self.signed_in():
                     if parts and parts[0] == "api":
                         raise ApiError(401, "not signed in")
-                    return self.redirect("/login")
+                    return self.redirect("/login" + suffix)
+                if method == "GET" and parts == ["overmind.webp"]:
+                    return self.send(200, PAGE.with_name("overmind.webp").read_bytes(), "image/webp")
                 if method == "GET" and not parts:
                     page = PAGE.read_text().replace("__TOKEN__", app.token).replace("__AUTH__", "1" if auth else "")
                     return self.send(200, page, "text/html")
@@ -382,10 +441,57 @@ def make_handler(app: App, allowed_hosts: set[str], auth: Auth | None = None, be
                         raise ApiError(400, "body must be a JSON object")
                 route = (method, *parts[1:])
                 match route:
+                    case ("POST", "research", "reserve"):
+                        out = app.om.research.reserve(body.get("run"), body.get("namespace", "T"),
+                                                      body.get("start_at", 1))
+                    case ("POST", "research", "register"):
+                        slot = body["receipt"]
+                        if not isinstance(slot, dict) or not slot.get("token"):
+                            raise ValueError("Supply a reservation receipt")
+                        out = app.om.research.register(slot["run"], slot["key"], body["summary"],
+                                                       body["description"], body.get("theorem"), body.get("lean"),
+                                                       body.get("tags", []), token=slot["token"], files=body.get("files"))
+                    case ("GET", "research"):
+                        offset = max(0, int(q.get("offset", 0)))
+                        rows = app.om.research.find(q.get("run"), kind=q.get("kind"), tag=q.get("tag"),
+                                                    prefix=q.get("prefix"), query=q.get("q"), status=q.get("status"),
+                                                    limit=26, offset=offset)
+                        out = {"items": rows[:25], "more": len(rows) > 25}
+                    case ("GET", "research", digest):
+                        out = {"text": app.om.research.read(digest, q.get("run"))}
                     case ("GET", "runs"):
                         out = app.runs()
+                    case ("GET", "frontiers", key):
+                        out = app.om.research.graph(action="frontier", op="show", key=key)
+                    case ("POST", "frontiers"):
+                        if app.om.research.remote:
+                            raise ValueError("Manage frontiers on the central server")
+                        if body.get("op") not in ("propose", "compare", "submit", "review", "priority"):
+                            raise ValueError("Unknown frontier operation")
+                        out = app.om.research.graph(action="frontier", actor="dashboard", **body)
+                    case ("GET", "work"):
+                        out = app.work()
+                    case ("POST", "work"):
+                        if app.om.research.remote:
+                            raise ValueError("Add work on the central server")
+                        out = app.om.research.graph(action="backlog", op="new", actor="dashboard",
+                                                    title=body["title"], type=body.get("type", "investigate"),
+                                                    priority=body.get("priority", "normal"))
                     case ("GET", "capacity"):
-                        out = {"workers": app.cfg.search["workers"]}
+                        out = {"workers": app.cfg.search["workers"],
+                               "max_streams": max(app.cfg.search["workers"], app.cfg.search["max_jobs"])}
+                    case ("GET", "settings", "limits"):
+                        out = operations.limits(app.cfg)
+                    case ("POST", "settings", "limits"):
+                        out = operations.limits(app.cfg, body)
+                    case ("GET", "settings", "providers"):
+                        from .routing import settings
+                        out = settings(app.cfg)
+                    case ("POST", "settings", "providers"):
+                        from .routing import settings
+                        if not isinstance(body.get("updates"), dict):
+                            raise ValueError("Supply provider updates")
+                        out = settings(app.cfg, body["updates"])
                     case ("GET", "models"):
                         out = app.models()
                     case ("GET", "runs", rid):
@@ -445,9 +551,14 @@ def serve(cfg: Config, host: str = "127.0.0.1", port: int = 8377, public_host: s
     httpd.daemon_threads = True
     print(f"Overmind UI: " + (f"https://{public_host} (proxied to {host}:{port})" if public_host else f"http://{host}:{port}")
           + (" · password login on" if auth else " · no login (localhost only)"), flush=True)
+    from .backlog import serve_backlog
+    stop = threading.Event()
+    if cfg.search.get("backlog", True):
+        threading.Thread(target=serve_backlog, args=(app, stop), daemon=True).start()
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         print("\nstopping (runs driven by this server stop with it and can be resumed)")
     finally:
+        stop.set()
         httpd.server_close()

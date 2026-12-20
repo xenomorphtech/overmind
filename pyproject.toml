@@ -5,8 +5,11 @@ description = "Goal-tree theorem proving with isolated, multi-model workers"
 requires-python = ">=3.11"
 dependencies = []
 
+[project.optional-dependencies]
+proxy = ["urllib3>=2.2,<3"]
+
 [project.scripts]
-overmind = "overmind.cli:main"
+overmind-legacy = "overmind.cli:main"
 
 [build-system]
 requires = ["setuptools>=68"]
@@ -16,4 +19,4 @@ build-backend = "setuptools.build_meta"
 include = ["overmind*"]
 
 [tool.setuptools.package-data]
-overmind = ["ui.html"]
+overmind = ["ui.html", "GUIDE.md", "overmind.webp"]
