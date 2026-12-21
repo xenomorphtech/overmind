@@ -1,0 +1,32 @@
+#!/bin/bash
+# Install as /usr/local/bin/overmind-run on a dedicated Linux executor.
+set -euo pipefail
+case "${1-}" in
+  python) cmd=(/usr/bin/python3 -I /Source) ;;
+  bash) cmd=(/usr/bin/bash /Source) ;;
+  lean) cmd=(/lean/bin/lean -j1 -M800 /Source.lean) ;;
+  *) exit 64 ;;
+esac
+dir=$(mktemp -d)
+trap 'rm -rf "$dir"' EXIT
+head -c 262145 >"$dir/source"
+[[ $(stat -c %s "$dir/source") -le 262144 ]] || exit 65
+chmod 444 "$dir/source"
+mounts=(--ro-bind "$dir/source" /Source)
+if [[ $1 == lean ]]; then
+  mounts=(--ro-bind "$dir/source" /Source.lean --ro-bind /root/.elan/toolchains/leanprover--lean4---v4.37.0 /lean)
+fi
+# Cap logs on the executor even for programs that never stop printing.
+status=0
+systemd-run --quiet --wait --pipe --collect -p MemoryMax=1200M -p MemorySwapMax=0 \
+  -p TasksMax=48 -p CPUQuota=100% -p RuntimeMaxSec=40 \
+  /usr/bin/prlimit --cpu=30 --fsize=1048576 --nofile=128 -- \
+  /usr/bin/bwrap --unshare-all --die-with-parent --new-session --clearenv \
+  --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
+  --proc /proc --dev /dev --tmpfs /tmp --chmod 1777 /tmp --chdir /tmp \
+  --setenv PATH /usr/bin --setenv HOME /tmp --setenv LANG C.UTF-8 \
+  --uid 65534 --gid 65534 --cap-drop ALL "${mounts[@]}" -- "${cmd[@]}" \
+  </dev/null 2>&1 | head -c 65537 >"$dir/output" || status=$?
+head -c 65536 "$dir/output"
+[[ $(stat -c %s "$dir/output") -le 65536 ]] || exit 66
+exit "$status"

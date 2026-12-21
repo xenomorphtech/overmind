@@ -215,6 +215,7 @@ fn reconcile(c: &Connection, r: &mut V) -> Result<()> {
             "operator",
             Action::Work {
                 command: Work::New {
+                    implement: None,
                     tags: vec![],
                     title: g["statement"].as_str().unwrap().into(),
                     priority: if review || g["depth"] != 0 {
@@ -225,6 +226,11 @@ fn reconcile(c: &Connection, r: &mut V) -> Result<()> {
                     .into(),
                     depends_on: vec![],
                     frontier: None,
+                    prompt: None,
+                    prompt_body: None,
+                    file: vec![],
+                    files: V::Null,
+                    deliverables: vec![],
                 },
             },
         )?;

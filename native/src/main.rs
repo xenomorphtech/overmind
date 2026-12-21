@@ -1,7 +1,9 @@
 mod access;
+mod auth;
 mod db;
 mod frontier;
 mod lean;
+mod profile;
 mod runs;
 mod scheduler;
 mod service;
@@ -36,6 +38,11 @@ struct Cli {
 enum Command {
     /// Print the two-paragraph agent prompt (offline)
     Bootstrap,
+    /// Manage named profiles in ~/.overmind/profiles
+    Profile {
+        #[command(subcommand)]
+        command: profile::Command,
+    },
     /// Generate private client profiles in a new directory
     Init {
         dir: PathBuf,
@@ -46,7 +53,16 @@ enum Command {
     },
     /// Run the loopback server
     Serve { dir: PathBuf },
-    /// Process leased work with Gemini (agy) or an HTTP provider
+    /// Read a request's status and result, optionally waiting up to N seconds
+    Result {
+        id: String,
+        #[arg(long, default_value_t = 0)]
+        wait: u64,
+        /// Write delivered result files into this directory once satisfied
+        #[arg(long)]
+        out_dir: Option<PathBuf>,
+    },
+    /// Process leased work with Astra, Gemini (agy) or an HTTP provider
     Worker {
         #[arg(long)]
         model: String,
@@ -54,6 +70,12 @@ enum Command {
         provider: String,
         #[arg(long)]
         once: bool,
+        /// Serve only remote code requests (Astra)
+        #[arg(long)]
+        implementation: bool,
+        /// Skip work items carrying any of these tags (non-Astra workers default to pure-math; pass "" to disable)
+        #[arg(long, value_delimiter = ',')]
+        exclude_tags: Option<Vec<String>>,
     },
     /// Stream pending events and new arrivals as JSON lines without acknowledging
     Watch,
@@ -63,6 +85,12 @@ enum Command {
 #[derive(Subcommand, Serialize, Deserialize, Debug)]
 #[serde(tag = "action", rename_all = "kebab-case")]
 enum Action {
+    #[command(skip)]
+    Provision {
+        agent: String,
+        model: String,
+        fingerprint: String,
+    },
     /// Show agent bindings and tag visibility (operator)
     Models,
     /// Bind a profile or set a model's visibility to all or a comma-separated list
@@ -225,8 +253,11 @@ enum Action {
 #[serde(tag = "op", rename_all = "kebab-case")]
 enum Work {
     List,
+    /// Queue research or request tested code with --implement
     New {
         title: String,
+        #[arg(long, value_parser = ["python", "lean", "both", "bash"])]
+        implement: Option<String>,
         #[arg(long, value_delimiter = ',', help = "Comma-separated visibility tags")]
         #[serde(default)]
         tags: Vec<String>,
@@ -236,9 +267,36 @@ enum Work {
         depends_on: Vec<String>,
         #[arg(long, help = "Inherit the current priority of a frontier")]
         frontier: Option<String>,
+        #[arg(long, help = "Read full prompt brief from a UTF-8 file")]
+        #[serde(skip)]
+        prompt: Option<PathBuf>,
+        #[arg(skip)]
+        #[serde(default)]
+        prompt_body: Option<String>,
+        #[arg(long, help = "Attach UTF-8 input file(s) under their basenames")]
+        #[serde(skip)]
+        file: Vec<PathBuf>,
+        #[arg(skip)]
+        #[serde(default)]
+        files: V,
+        #[arg(
+            long,
+            value_delimiter = ',',
+            help = "Expected deliverable filename(s) to be attached on finish"
+        )]
+        #[serde(default)]
+        deliverables: Vec<String>,
     },
     Claim {
         id: Option<String>,
+        /// Claim only implementation requests
+        #[arg(long)]
+        #[serde(default)]
+        implementation: bool,
+        /// Skip queued requests carrying any of these tags
+        #[arg(long, value_delimiter = ',')]
+        #[serde(default)]
+        exclude_tags: Vec<String>,
     },
     Renew {
         id: String,
@@ -246,6 +304,12 @@ enum Work {
     Finish {
         id: String,
         result: String,
+        #[arg(long, help = "Attach UTF-8 deliverable file(s) under their basenames")]
+        #[serde(skip)]
+        file: Vec<PathBuf>,
+        #[arg(skip)]
+        #[serde(default)]
+        files: V,
     },
     Yield {
         id: String,
@@ -361,12 +425,17 @@ enum Frontier {
         reason: String,
     },
 }
+#[derive(Debug)]
+struct Rejected(String);
+impl std::fmt::Display for Rejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for Rejected {}
+
 fn call(profile: &V, action: &Action) -> Result<V> {
-    let url = profile["url"].as_str().context("missing service URL")?;
-    ensure!(
-        url.starts_with("http://127.0.0.1:") || url.starts_with("https://"),
-        "use loopback or HTTPS"
-    );
+    let url = profile::endpoint(profile)?;
     let agent = ureq::AgentBuilder::new()
         .redirects(0)
         .timeout(Duration::from_secs(70))
@@ -388,7 +457,9 @@ fn call(profile: &V, action: &Action) -> Result<V> {
     let status = r.status();
     let v: V = r.into_json()?;
     if status != 200 {
-        bail!("{}", v["error"].as_str().unwrap_or("request failed"))
+        bail!(Rejected(
+            v["error"].as_str().unwrap_or("request failed").to_owned()
+        ))
     }
     Ok(v)
 }
@@ -399,36 +470,126 @@ fn main() -> Result<()> {
         Cli::parse().command
     };
     match args {
+        Command::Profile { command } => profile::execute(command)?,
         Command::Bootstrap => print!("{BOOT}"),
         Command::Serve { dir } => service::serve(dir)?,
         Command::Init { dir, agents, port } => service::init(dir, agents, port)?,
         _ => {
-            let profile: V = serde_json::from_slice(&fs::read(
-                env::var("OVERMIND_PROFILE")
-                    .context("set OVERMIND_PROFILE to your client profile path")?,
-            )?)?;
+            let selected = env::var("OVERMIND_PROFILE").context(
+                "set OVERMIND_PROFILE to a profile name or JSON path (see overmind profile --help)",
+            )?;
+            let profile = profile::load(&selected)?;
+            if let Command::Result { id, wait, out_dir } = args {
+                let start = std::time::Instant::now();
+                let action = Action::Show { id };
+                loop {
+                    let item = call(&profile, &action)?;
+                    ensure!(item["kind"] == "request", "expected a request ID");
+                    if matches!(item["status"].as_str(), Some("satisfied" | "cancelled"))
+                        || start.elapsed().as_secs() >= wait
+                    {
+                        let mut result = item["result"].clone();
+                        if item["implement"].is_string()
+                            && let Some(raw) = result.as_str()
+                            && let Ok(parsed) = serde_json::from_str::<V>(raw)
+                        {
+                            result = parsed;
+                        }
+                        let mut out = json!({"id":item["id"],"status":item["status"],"result":result});
+                        if item["result_files"].is_object() {
+                            out["result_files"] = item["result_files"].clone();
+                        }
+                        if item["status"] == "satisfied"
+                            && let Some(dir) = out_dir.as_ref()
+                            && let Some(map) = item["result_files"].as_object()
+                        {
+                            fs::create_dir_all(dir)?;
+                            let mut written = vec![];
+                            for (name, digest_val) in map {
+                                ensure!(db::valid_filename(name), "invalid deliverable filename");
+                                let digest = digest_val
+                                    .as_str()
+                                    .context("invalid deliverable digest")?
+                                    .to_owned();
+                                let body = call(&profile, &Action::Read { digest })?;
+                                let text = body["text"]
+                                    .as_str()
+                                    .context("missing deliverable content")?;
+                                let dest = dir.join(name);
+                                fs::write(&dest, text)?;
+                                written.push(dest.display().to_string());
+                            }
+                            out["written"] = json!(written);
+                        }
+                        println!("{out}");
+                        return Ok(());
+                    }
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+            }
             if let Command::Worker {
                 model,
                 provider,
                 once,
+                implementation,
+                exclude_tags,
             } = args
             {
-                return worker::drive(&profile, &model, &provider, once);
+                if provider == "astra" {
+                    use std::os::unix::process::CommandExt;
+                    let mut cmd = std::process::Command::new("python3");
+                    cmd.args(["-m", "overmind.astra", "--model", &model])
+                        .env("OVERMIND_BIN", env::current_exe()?);
+                    if once {
+                        cmd.arg("--once");
+                    }
+                    if implementation {
+                        cmd.arg("--implementation");
+                    }
+                    return Err(cmd.exec()).context("start Astra worker");
+                }
+                ensure!(
+                    !implementation,
+                    "use --provider astra with --implementation"
+                );
+                let excluded = match exclude_tags {
+                    Some(v) => v.into_iter().filter(|s| !s.trim().is_empty()).collect(),
+                    None => vec!["pure-math".to_owned()],
+                };
+                return worker::drive(&profile, &model, &provider, once, &excluded);
             }
             if let Command::Client(mut action) = args {
-                if let Action::Experiment {
-                    command: Experiment::Register { file, files, .. },
-                } = &mut action
-                {
-                    *files = json!({});
-                    for path in file.drain(..) {
-                        let name = path
-                            .file_name()
-                            .and_then(|x| x.to_str())
-                            .context("invalid filename")?;
-                        ensure!(files.get(name).is_none(), "duplicate filename");
-                        files[name] = json!(fs::read_to_string(&path)?);
+                match &mut action {
+                    Action::Experiment {
+                        command: Experiment::Register { file, files, .. },
+                    } => {
+                        *files = read_files(file)?;
                     }
+                    Action::Work {
+                        command:
+                            Work::New {
+                                prompt,
+                                prompt_body,
+                                file,
+                                files,
+                                ..
+                            },
+                    } => {
+                        if let Some(path) = prompt.take() {
+                            *prompt_body = Some(fs::read_to_string(&path)?);
+                        }
+                        if !file.is_empty() {
+                            *files = read_files(file)?;
+                        }
+                    }
+                    Action::Work {
+                        command: Work::Finish { file, files, .. },
+                    } => {
+                        if !file.is_empty() {
+                            *files = read_files(file)?;
+                        }
+                    }
+                    _ => {}
                 }
                 println!("{}", call(&profile, &action)?);
             } else {
@@ -444,6 +605,18 @@ fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+fn read_files(file: &mut Vec<PathBuf>) -> Result<V> {
+    let mut files = json!({});
+    for path in file.drain(..) {
+        let name = path
+            .file_name()
+            .and_then(|x| x.to_str())
+            .context("invalid filename")?;
+        ensure!(files.get(name).is_none(), "duplicate filename");
+        files[name] = json!(fs::read_to_string(&path)?);
+    }
+    Ok(files)
 }
 fn normal() -> String {
     "normal".into()

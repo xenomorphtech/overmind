@@ -168,6 +168,8 @@ pub fn execute(c: &Connection, actor: &str, a: Action) -> Result<V> {
         );
         Ok(x)
     };
+    let mut event_sha256: Option<String> = None;
+    let mut event_files: Option<V> = None;
     let mut item = match a {
         Action::Work { command: List } => {
             let mut filtered = tasks
@@ -183,16 +185,27 @@ pub fn execute(c: &Connection, actor: &str, a: Action) -> Result<V> {
             command:
                 New {
                     title,
+                    implement,
                     tags,
                     priority,
                     depends_on,
                     frontier,
+                    prompt_body,
+                    files,
+                    deliverables,
+                    ..
                 },
         } => {
             ensure!(
                 rank(&priority).is_some() && !title.trim().is_empty(),
                 "invalid title or priority"
             );
+            if let Some(lang) = &implement {
+                ensure!(
+                    matches!(lang.as_str(), "python" | "lean" | "both" | "bash"),
+                    "invalid implementation language"
+                );
+            }
             let frontier = frontier.map(|s| canonical(&s)).transpose()?;
             if let Some(k) = &frontier {
                 ensure!(get(c, k)?["kind"] == "frontier", "expected a frontier")
@@ -201,24 +214,73 @@ pub fn execute(c: &Connection, actor: &str, a: Action) -> Result<V> {
             for dep in depends_on {
                 deps.push(find(&dep)?["id"].clone())
             }
-            json!({"tags":access::labels(&tags)?,"creator":actor,"id":allocate(c,"R","request")?,"kind":"request","created":now(),"title":title,"priority":priority,"frontier":frontier,"depends_on":deps,"status":if deps.is_empty(){"queued"}else{"waiting"}})
+            let mut clean_deliverables = vec![];
+            for raw in deliverables {
+                let name = raw.trim().to_owned();
+                ensure!(db::valid_filename(&name), "invalid deliverable filename");
+                if !clean_deliverables.contains(&name) {
+                    clean_deliverables.push(name);
+                }
+            }
+            ensure!(clean_deliverables.len() <= 32, "too many deliverables");
+            let mut stored_files = json!({});
+            if let Some(map) = files.as_object() {
+                ensure!(map.len() <= 32, "too many files");
+                for (key, body) in map {
+                    ensure!(db::valid_filename(key), "invalid filename");
+                    stored_files[key] = json!(db::store(c, body.as_str().context("expected text")?)?);
+                }
+            }
+            let prompt_sha = match prompt_body {
+                Some(body) => Some(db::store(c, &body)?),
+                None => None,
+            };
+            let mut rec = json!({"implement":implement,"tags":access::labels(&tags)?,"creator":actor,"id":allocate(c,"R","request")?,"kind":"request","created":now(),"title":title,"priority":priority,"frontier":frontier,"depends_on":deps,"status":if deps.is_empty(){"queued"}else{"waiting"}});
+            if let Some(sha) = prompt_sha {
+                rec["prompt_sha256"] = json!(sha);
+                event_sha256 = Some(sha);
+            }
+            if !stored_files.as_object().unwrap().is_empty() {
+                rec["files"] = stored_files.clone();
+                event_files = Some(stored_files);
+            }
+            if !clean_deliverables.is_empty() {
+                rec["deliverables"] = json!(clean_deliverables);
+            }
+            rec
         }
         Action::Work {
-            command: Claim { id },
+            command:
+                Claim {
+                    id,
+                    implementation,
+                    exclude_tags,
+                },
         } => {
+            let excluded = access::labels(&exclude_tags)?;
             let mut x = if let Some(id) = id {
                 find(&id)?
             } else {
                 let Some(x) = tasks.iter().find(|x| {
                     x["status"] == "queued"
+                        && x["implement"].is_string() == implementation
                         && policy.can(x["id"].as_str().unwrap())
                         && x["exclude"] != actor
+                        && (excluded.is_empty()
+                            || !x["tags"].as_array().is_some_and(|t| {
+                                t.iter()
+                                    .any(|v| v.as_str().is_some_and(|s| excluded.iter().any(|e| e == s)))
+                            }))
                         && runs::available(c, x, &tasks)
                 }) else {
                     return Ok(V::Null);
                 };
                 x.clone()
             };
+            ensure!(
+                !implementation || x["implement"].is_string(),
+                "expected implementation"
+            );
             ensure!(x["status"] == "queued", "request unavailable");
             ensure!(
                 x["exclude"] != actor && runs::available(c, &x, &tasks),
@@ -248,10 +310,22 @@ pub fn execute(c: &Connection, actor: &str, a: Action) -> Result<V> {
             x
         }
         Action::Work {
-            command: Finish { id, result },
+            command: Finish { id, result, files, .. },
         } => {
             ensure!(!result.trim().is_empty(), "provide result");
             let mut x = active(&id)?;
+            if let Some(map) = files.as_object()
+                && !map.is_empty()
+            {
+                ensure!(map.len() <= 32, "too many files");
+                let mut stored = json!({});
+                for (key, body) in map {
+                    ensure!(db::valid_filename(key), "invalid filename");
+                    stored[key] = json!(db::store(c, body.as_str().context("expected text")?)?);
+                }
+                x["result_files"] = stored.clone();
+                event_files = Some(stored);
+            }
             x["status"] = json!("satisfied");
             x["operation"] = V::Null;
             x["result"] = json!(result);
@@ -296,13 +370,21 @@ pub fn execute(c: &Connection, actor: &str, a: Action) -> Result<V> {
         }
         _ => bail!("unknown operation"),
     };
+    let mut ev_body =
+        json!({"request":item["id"],"status":item["status"],"title":item["title"]});
+    if let Some(sha) = event_sha256 {
+        ev_body["sha256"] = json!(sha);
+    }
+    if let Some(files) = event_files {
+        ev_body["files"] = files;
+    }
     let event = emit(
         c,
         actor,
         item["id"].as_str().unwrap(),
         "work",
         None,
-        json!({"request":item["id"],"status":item["status"],"title":item["title"]}),
+        ev_body,
     )?;
     item["version"] = event["seq"].clone();
     put(c, &item)?;

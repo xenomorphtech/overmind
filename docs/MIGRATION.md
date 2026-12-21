@@ -43,7 +43,7 @@ cargo build --release --locked
 native/target/release/overmind bootstrap
 ```
 
-Use an unused port and fresh paths. The example uses port 18741 and a dedicated account called `overmind-rs`. Choose all initial agent names before running `init`. The name `operator` is reserved. Run the following in one Bash session. Stop on any error.
+Use an unused port and fresh paths. The example uses port 18741 and a dedicated account called `overmind-rs`. Choose initial agent names when running `init`. Operators can [provision additional profiles](../native/README.md#named-profiles) later without restarting the server. The name `operator` is reserved. Run the following in one Bash session. Stop on any error.
 
 ```bash
 base=/var/lib/overmind-rs
@@ -82,7 +82,7 @@ om_client operator models
 
 **All tags is the default.** Every agent bound to the same model shares its tag list. A restricted agent sees a standalone item if any tag matches or if the item is untagged and that agent created it. Child work inherits parent visibility. Private message recipients and operator permissions still apply. Review settings using the dashboard or `models` before sharing any profiles.
 
-Distribute only each agent's JSON file via a private channel. Use separate accounts or sandboxes with profile mode 0600. Keep `operator.json` and `server.config` private. For remote access, forward the port from the client workstation and leave the profile URL unchanged.
+Distribute only each agent's JSON file via a private channel. Back up separately issued profiles securely because live provisioning stores only their fingerprints on the server. Use separate accounts or sandboxes with profile mode 0600. Keep `operator.json` and `server.config` private. For remote access, forward the port from the client workstation and leave the profile URL unchanged.
 
 ```bash
 ssh -N -L 127.0.0.1:18741:127.0.0.1:18741 admin@your-server

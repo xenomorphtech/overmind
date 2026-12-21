@@ -5,6 +5,7 @@ use sha2::{Digest, Sha256};
 pub fn schema(c: &Connection) -> Result<()> {
     c.execute_batch(
         "PRAGMA journal_mode=WAL;
+ CREATE TABLE IF NOT EXISTS client_credentials(actor TEXT PRIMARY KEY, fingerprint TEXT UNIQUE NOT NULL);
  CREATE TABLE IF NOT EXISTS records(id TEXT PRIMARY KEY,kind TEXT,data TEXT);
  CREATE TABLE IF NOT EXISTS objects(hash TEXT PRIMARY KEY,body TEXT);
  CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY,entity TEXT,body TEXT);
@@ -29,9 +30,12 @@ pub fn canonical(id: &str) -> Result<String> {
     Ok(format!("{}{:03}", &id[..n], id[n..].parse::<u32>()?))
 }
 pub fn allocate(c: &Connection, prefix: &str, kind: &str) -> Result<String> {
-    let next: i64 = c.query_row("SELECT count(*)+1 FROM records WHERE kind=?", [kind], |r| {
-        r.get(0)
-    })?;
+    let start = (prefix.len() + 1) as i64;
+    let next: i64 = c.query_row(
+        "SELECT max(count(*), coalesce(max(CASE WHEN id GLOB ?1 || '[0-9]*' THEN CAST(substr(id, ?2) AS INTEGER) END), 0)) + 1 FROM records WHERE kind=?3",
+        params![prefix, start, kind],
+        |r| r.get(0),
+    )?;
     Ok(format!("{prefix}{next:03}"))
 }
 pub fn get(c: &Connection, id: &str) -> Result<V> {
@@ -199,7 +203,10 @@ fn topic(s: &str) -> Result<String> {
     );
     Ok(format!("{kind}:{id}"))
 }
-fn store(c: &Connection, body: &str) -> Result<String> {
+pub(crate) fn valid_filename(key: &str) -> bool {
+    key.len() <= 120 && !key.contains(['/', '\\']) && !matches!(key, "." | ".." | "")
+}
+pub(crate) fn store(c: &Connection, body: &str) -> Result<String> {
     ensure!(
         !body.trim().is_empty() && body.len() <= 500000,
         "artifact size must be 1–500000 bytes"
@@ -237,12 +244,7 @@ fn experiment(c: &Connection, actor: &str, op: Experiment) -> Result<V> {
             ensure!(map.len() <= 32, "too many files");
             v["files"] = json!({});
             for (key, body) in map {
-                ensure!(
-                    key.len() <= 120
-                        && !key.contains(['/', '\\'])
-                        && !matches!(key.as_str(), "." | ".." | ""),
-                    "invalid filename"
-                );
+                ensure!(valid_filename(key), "invalid filename");
                 v["files"][key] = json!(store(c, body.as_str().context("expected text")?)?)
             }
             v["sha256"] = json!(store(c, &description)?);
@@ -270,6 +272,34 @@ pub fn execute(c: &Connection, actor: &str, peers: &[String], a: Action) -> Resu
     let policy = access::Policy::load(c, actor)?;
     policy.authorize(c, &a)?;
     match a {
+        Provision {
+            agent,
+            model,
+            fingerprint,
+        } => {
+            ensure!(actor == "operator", "operator only");
+            ensure!(
+                name(&agent) && agent != "operator",
+                "invalid or reserved agent name"
+            );
+            ensure!(
+                fingerprint.len() == 64 && fingerprint.bytes().all(|b| b.is_ascii_hexdigit()),
+                "invalid credential fingerprint"
+            );
+            ensure!(
+                c.execute(
+                    "INSERT OR IGNORE INTO agents(actor,model) VALUES(?1,?1)",
+                    [&agent]
+                )? == 1,
+                "agent already exists"
+            );
+            access::set(c, &model, Some(&agent), &V::Null)?;
+            c.execute(
+                "INSERT INTO client_credentials VALUES(?,?)",
+                [&agent, &fingerprint],
+            )?;
+            Ok(json!({"actor":agent,"model":model}))
+        }
         Models => {
             ensure!(actor == "operator", "operator only");
             access::settings(c)
@@ -527,5 +557,22 @@ pub fn execute(c: &Connection, actor: &str, peers: &[String], a: Action) -> Resu
         )),
         Action::Run { command } => runs::execute(c, actor, command),
         other => scheduler::execute(c, actor, other),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allocate_skips_gaps() {
+        let c = Connection::open_in_memory().unwrap();
+        schema(&c).unwrap();
+        assert_eq!(allocate(&c, "T", "experiment").unwrap(), "T001");
+        put(&c, &json!({"id":"T007","kind":"experiment"})).unwrap();
+        put(&c, &json!({"id":"T251","kind":"experiment"})).unwrap();
+        assert_eq!(allocate(&c, "T", "experiment").unwrap(), "T252");
+        put(&c, &json!({"id":"TH141","kind":"theorem"})).unwrap();
+        assert_eq!(allocate(&c, "TH", "theorem").unwrap(), "TH142");
     }
 }

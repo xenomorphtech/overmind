@@ -9,7 +9,7 @@ use std::{
     time::Instant,
 };
 use tiny_http::{Header, Request, Response, Server};
-fn write_private(path: PathBuf, v: &V) -> Result<()> {
+pub fn write_private(path: PathBuf, v: &V) -> Result<()> {
     fs::OpenOptions::new()
         .create_new(true)
         .write(true)
@@ -28,9 +28,7 @@ pub fn init(dir: PathBuf, mut agents: Vec<String>, port: u16) -> Result<()> {
     fs::DirBuilder::new().mode(0o700).create(&dir)?;
     let mut users = BTreeMap::new();
     for name in agents {
-        let mut bytes = [0u8; 32];
-        getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("random source unavailable"))?;
-        let token: String = bytes.iter().map(|x| format!("{x:02x}")).collect();
+        let token = profile::token()?;
         write_private(
             dir.join(format!("{name}.json")),
             &json!({"url":format!("http://127.0.0.1:{port}"),"token":token}),
@@ -58,17 +56,59 @@ enum Wake {
 }
 struct State {
     users: BTreeMap<String, String>,
+    operator_token: Option<String>,
+    auth: Option<auth::UiAuth>,
     conn: Mutex<Connection>,
     wake: mpsc::Sender<Wake>,
 }
 impl State {
+    fn session_valid(&self, req: &Request) -> bool {
+        let Some(ui_auth) = &self.auth else {
+            return false;
+        };
+        let cookie = req
+            .headers()
+            .iter()
+            .filter(|h| h.field.equiv("Cookie"))
+            .find_map(|h| auth::extract_cookie(h.value.as_str(), auth::COOKIE));
+        ui_auth.valid(cookie)
+    }
+    fn is_https(req: &Request) -> bool {
+        req.headers().iter().any(|h| {
+            h.field.equiv("X-Forwarded-Proto") && h.value.as_str().eq_ignore_ascii_case("https")
+        })
+    }
+    fn client_ip(req: &Request) -> String {
+        req.headers()
+            .iter()
+            .find(|h| h.field.equiv("X-Forwarded-For"))
+            .and_then(|h| h.value.as_str().split(',').next())
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .or_else(|| req.remote_addr().map(|a| a.ip().to_string()))
+            .unwrap_or_else(|| "unknown".into())
+    }
+    fn redirect(req: Request, location: &str, cookie: Option<&str>) {
+        let mut response = Response::empty(303);
+        response.add_header(Header::from_bytes("Location", location).unwrap());
+        if let Some(c) = cookie {
+            response.add_header(Header::from_bytes("Set-Cookie", c).unwrap());
+        }
+        for (k, v) in [
+            ("Cache-Control", "no-store"),
+            ("X-Content-Type-Options", "nosniff"),
+        ] {
+            response.add_header(Header::from_bytes(k, v).unwrap());
+        }
+        let _ = req.respond(response);
+    }
     fn process(&self, actor: &str, a: Action) -> Result<V> {
         let mut db = self.conn.lock().unwrap();
         // Formal checks can take seconds. Release the DB lock, then recheck the
         // lease after the kernel exits. Never trust a worker-supplied verdict.
         let mut certificate = None;
         if let Action::Work {
-            command: Work::Finish { id, result },
+            command: Work::Finish { id, result, .. },
         } = &a
         {
             access::Policy::load(&db, actor)?.authorize(&db, &a)?;
@@ -96,12 +136,16 @@ impl State {
             tx.execute("INSERT INTO certificates VALUES(?,?,?)", data)?;
         }
         let before = tx.total_changes();
-        let mut v = db::execute(
-            &tx,
-            actor,
-            &self.users.values().cloned().collect::<Vec<_>>(),
-            a,
-        )?;
+        let mut peers = vec![];
+        if matches!(a, Action::Whoami | Action::Send { .. }) {
+            peers.extend(self.users.values().cloned());
+            peers.extend(
+                tx.prepare("SELECT actor FROM client_credentials ORDER BY actor")?
+                    .query_map([], |row| row.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?,
+            );
+        }
+        let mut v = db::execute(&tx, actor, &peers, a)?;
         if v.is_object()
             && (v["links"].is_array() || v["depends_on"].is_array() || v["kind"] == "frontier")
         {
@@ -135,7 +179,30 @@ impl State {
                 }
             })
             .unwrap_or("");
-        let actor = self.users.get(token).context("unauthorized")?;
+        let provisioned;
+        let actor: &str = if !token.is_empty() && token != "native-session" {
+            if let Some(actor) = self.users.get(token) {
+                actor.as_str()
+            } else {
+                use rusqlite::OptionalExtension;
+                provisioned = self
+                    .conn
+                    .lock()
+                    .unwrap()
+                    .query_row(
+                        "SELECT actor FROM client_credentials WHERE fingerprint=?",
+                        [profile::fingerprint(token)],
+                        |row| row.get::<_, String>(0),
+                    )
+                    .optional()?
+                    .context("unauthorized")?;
+                &provisioned
+            }
+        } else if self.session_valid(r) && (method == "GET" || token == "native-session") {
+            "operator"
+        } else {
+            bail!("unauthorized");
+        };
         let mut body = json!({});
         if method == "POST" {
             ensure!(
@@ -150,7 +217,7 @@ impl State {
             if let Action::Wait { timeout, after } = action {
                 ensure!(timeout <= 60, "maximum timeout 60");
                 *park = Some(Waiter {
-                    actor: actor.clone(),
+                    actor: actor.to_owned(),
                     after,
                     deadline: Instant::now() + Duration::from_secs(timeout),
                 });
@@ -179,6 +246,7 @@ impl State {
                 actor,
                 Action::Work {
                     command: Work::New {
+                        implement: None,
                         tags: serde_json::from_value(
                             body.get("tags").cloned().unwrap_or(json!([])),
                         )?,
@@ -186,6 +254,11 @@ impl State {
                         priority: body["priority"].as_str().unwrap_or("normal").into(),
                         depends_on: vec![],
                         frontier: None,
+                        prompt: None,
+                        prompt_body: None,
+                        file: vec![],
+                        files: V::Null,
+                        deliverables: vec![],
                     },
                 },
             ),
@@ -300,15 +373,112 @@ impl State {
     }
     fn handle(&self, mut req: Request) {
         let mut park = None;
-        let (status, kind, data) = match req.url().split('?').next().unwrap() {
-            "/" => (
-                200,
-                "text/html; charset=utf-8",
-                include_str!("../../overmind/ui.html")
-                    .replace("__TOKEN__", "native")
-                    .replace("__AUTH__", "")
-                    .into_bytes(),
-            ),
+        let parsed = url::Url::parse(&format!("http://localhost{}", req.url())).ok();
+        let path = parsed
+            .as_ref()
+            .map(|u| u.path().to_owned())
+            .unwrap_or_else(|| req.url().split('?').next().unwrap_or("/").to_owned());
+        let suffix = parsed
+            .as_ref()
+            .and_then(|u| {
+                u.query_pairs().find(|(k, _)| k == "catalog").map(|(_, v)| {
+                    let clipped: String = v.chars().take(240).collect();
+                    let encoded: String = url::form_urlencoded::Serializer::new(String::new())
+                        .append_pair("catalog", &clipped)
+                        .finish();
+                    format!("?{encoded}")
+                })
+            })
+            .unwrap_or_default();
+        let method = req.method().as_str().to_owned();
+        let secure = if Self::is_https(&req) { "; Secure" } else { "" };
+
+        if path == "/logout" && method == "POST" {
+            let clear = format!(
+                "{}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0{secure}",
+                auth::COOKIE
+            );
+            Self::redirect(req, "/login", Some(&clear));
+            return;
+        }
+        if path == "/login" {
+            let Some(ui_auth) = &self.auth else {
+                Self::redirect(req, &format!("/{suffix}"), None);
+                return;
+            };
+            let form = auth::LOGIN_PAGE
+                .replace("action=\"/login\"", &format!("action=\"/login{suffix}\""));
+            if method == "GET" {
+                if self.session_valid(&req) {
+                    Self::redirect(req, &format!("/{suffix}"), None);
+                } else {
+                    Self::respond(
+                        req,
+                        200,
+                        "text/html; charset=utf-8",
+                        form.replace("__ERROR__", "").into_bytes(),
+                    );
+                }
+                return;
+            }
+            if method == "POST" {
+                let mut raw = Vec::new();
+                let _ = req.as_reader().take(4096).read_to_end(&mut raw);
+                let password = url::form_urlencoded::parse(&raw)
+                    .find(|(k, _)| k == "password")
+                    .map(|(_, v)| v.into_owned())
+                    .unwrap_or_default();
+                let client = Self::client_ip(&req);
+                match ui_auth.login(&password, self.operator_token.as_deref(), &client) {
+                    Ok(Some(cookie)) => {
+                        let header = format!(
+                            "{}={cookie}; Path=/; HttpOnly; SameSite=Strict; Max-Age={}{secure}",
+                            auth::COOKIE,
+                            auth::SESSION_SECONDS
+                        );
+                        Self::redirect(req, &format!("/{suffix}"), Some(&header));
+                    }
+                    Ok(None) => {
+                        Self::respond(
+                            req,
+                            401,
+                            "text/html; charset=utf-8",
+                            form.replace("__ERROR__", "Wrong password.").into_bytes(),
+                        );
+                    }
+                    Err(msg) => {
+                        Self::respond(
+                            req,
+                            429,
+                            "text/html; charset=utf-8",
+                            form.replace("__ERROR__", &msg).into_bytes(),
+                        );
+                    }
+                }
+                return;
+            }
+        }
+        if path == "/" && self.auth.is_some() && !self.session_valid(&req) {
+            Self::redirect(req, &format!("/login{suffix}"), None);
+            return;
+        }
+
+        let (status, kind, data) = match path.as_str() {
+            "/" => {
+                let (tok, auth_flag) = if self.auth.is_some() {
+                    ("native-session", "1")
+                } else {
+                    ("native", "")
+                };
+                (
+                    200,
+                    "text/html; charset=utf-8",
+                    include_str!("../../overmind/ui.html")
+                        .replace("__TOKEN__", tok)
+                        .replace("__AUTH__", auth_flag)
+                        .into_bytes(),
+                )
+            }
             "/overmind.webp" => (
                 200,
                 "image/webp",
@@ -412,10 +582,16 @@ pub fn serve(dir: PathBuf) -> Result<()> {
         "CREATE TEMP TABLE certificates(request TEXT PRIMARY KEY, result TEXT, proposition TEXT)",
     )?;
     let users: BTreeMap<String, String> = serde_json::from_value(cfg["users"].clone())?;
+    let operator_token = users
+        .iter()
+        .find_map(|(tok, name)| (name == "operator").then(|| tok.clone()));
+    let ui_auth = auth::UiAuth::load(&dir)?;
     access::schema(&conn, &users.values().cloned().collect::<Vec<_>>())?;
     let (wake, rx) = mpsc::channel();
     let state = Arc::new(State {
         users,
+        operator_token,
+        auth: ui_auth,
         conn: Mutex::new(conn),
         wake,
     });

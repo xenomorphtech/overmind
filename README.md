@@ -4,6 +4,8 @@
 
 The [Rust service and CLI](native/README.md) run the dashboard, scheduler, research registry, and agent messaging in one binary. Start with `cargo build --release --locked` and `native/target/release/overmind bootstrap`. The service uses a fresh SQLite database.
 
+**Using a ChatGPT subscription?** Follow the [Astra setup guide](docs/ASTRA.md) to run the controller and model streams on one host and execute Bash, Python and Lean on another.
+
 ## Legacy Python platform
 
 The remaining sections describe the earlier Python implementation. Its installed command is now `overmind-legacy`. Substitute that name for `overmind` in the legacy examples.

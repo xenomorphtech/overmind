@@ -173,15 +173,16 @@ footer:not(.busy) { height: 190px; } footer.closed:not(.busy), footer.closed { h
 dialog { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink);
   padding: 18px; width: min(720px, 94vw); max-height: 90vh; overflow: auto; }
 dialog:not(#catalog)[open] {
-  display: grid; grid-template-rows: auto minmax(0, 1fr); padding: 0; overflow: hidden;
+  display: grid; grid-template-rows: auto minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); padding: 0; overflow: hidden;
 }
 .dialog-bar {
   display: flex; align-items: center; gap: 10px; padding: 10px 16px;
   border-bottom: 1px solid var(--line); background: var(--surface);
 }
-dialog .dialog-bar h2 { flex: 1; min-width: 0; margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-dialog > form[method=dialog], #v-body { overflow: auto; min-width: 0; padding: 16px 18px; overscroll-behavior: contain; }
-dialog.wide { width: min(1000px, 96vw); }
+dialog .dialog-bar h2 { flex: 1; min-width: 0; margin: 0; overflow-wrap: anywhere; }
+dialog > form[method=dialog], #v-body { overflow: auto; min-width: 0; padding: 16px 18px; overscroll-behavior: contain; overflow-wrap: anywhere; }
+#v-body pre { overflow-x: auto; max-width: 100%; background: var(--sunken); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; font: 12.5px/1.5 var(--mono); }
+dialog.wide { width: min(1440px, 96vw); max-width: 96vw; }
 dialog::backdrop { background: rgba(0, 0, 0, .45); }
 dialog h2 { font-size: 16px; margin-bottom: 10px; }
 dialog label { display: block; margin: 10px 0 3px; font-weight: 600; font-size: 13px; }
@@ -236,7 +237,8 @@ body:not(.overview) #workboard {display:none}
 .board .row {display:flex;align-items:center;gap:12px;padding:14px 16px;overflow-wrap:anywhere}
 .board .row + .row {border-top:1px solid var(--line)}
 .board .grow {flex:1;min-width:0}
-.board .subtitle {margin-top:4px;font-size:13px;color:var(--muted)}
+.board .subtitle {margin-top:4px;font-size:13px;color:var(--muted);display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.board .chip.tag {font-size:11.5px;font-weight:500;padding:1px 7px;background:var(--accent-bg);color:var(--accent)}
 .board .row .mono {color:var(--muted)}
 .board .row button.link {overflow-wrap:anywhere}
 .board .chip {flex-shrink:0}
@@ -559,14 +561,16 @@ dialog label[hidden] {display:none}
 
 <script>
 "use strict";
-const NATIVE = "__TOKEN__" === "native";
+const NATIVE = "__TOKEN__" === "native" || "__TOKEN__" === "native-session";
 let TOKEN = "__TOKEN__";
 if (NATIVE) {
   document.getElementById("b-neon").hidden = true;
   document.getElementById("model-access").hidden = false;
   document.querySelectorAll(".visibility-tags").forEach(node=>node.hidden=false);
-  TOKEN = sessionStorage.getItem("overmind") || prompt("Overmind operator token") || "";
-  if (TOKEN) sessionStorage.setItem("overmind", TOKEN);
+  if (TOKEN === "native") {
+    TOKEN = sessionStorage.getItem("overmind") || prompt("Overmind operator token") || "";
+    if (TOKEN) sessionStorage.setItem("overmind", TOKEN);
+  }
 }
 document.getElementById("f-out").hidden = !"__AUTH__";
 const $ = (id) => document.getElementById(id);
@@ -585,7 +589,7 @@ async function api(path, body) {
     headers: Object.assign({ "X-Overmind-Token": TOKEN }, body ? { "Content-Type": "application/json" } : {}),
     body: body ? JSON.stringify(body) : undefined,
   });
-  if (r.status === 401) { if (NATIVE) sessionStorage.removeItem("overmind"); else location.href = "/login"; throw new Error("not signed in"); }
+  if (r.status === 401) { if (NATIVE && !"__AUTH__") sessionStorage.removeItem("overmind"); else location.href = "/login"; throw new Error("not signed in"); }
   const j = await r.json().catch(() => ({ error: r.statusText }));
   if (!r.ok) throw new Error(j.error || r.statusText);
   return j;
@@ -1220,9 +1224,15 @@ async function refreshWork() {
     $("queue-note").textContent = d.automatic ? "Eligible requests start workstreams automatically." : "Automatic dispatch is off.";
     const row = x => {
       const running = byRequest.get(x.id);
+      const tags = (x.tags || []).map(t => el("span.chip.tag", {text: t}));
+      const meta = [
+        x.priority + " priority",
+        x.owner ? x.owner : null,
+        x.demand ? "requested by " + x.demand : null,
+      ].filter(Boolean).join(" · ");
       return el("div.row",{}, el("span.mono",{text:x.id}),
         el("div.grow",{},x.run ? link(x.run,short(x.title,180)) : el("span",{text:short(x.title,180)}),
-          el("div.subtitle",{text:x.priority + " priority" + (x.demand ? " · requested by " + x.demand : "")})),
+          el("div.subtitle",{}, el("span",{text:meta}), ...tags)),
         el("span.chip" + (running ? ".working" : x.status==="failed" ? ".refuted" : ""),{text:running ? phases[running.phase] : x.status}));
     };
     $("work-items").replaceChildren(...(pending.length ? pending.map(row) : [el("div.row.muted",{text:"No outstanding requests."})]));

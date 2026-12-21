@@ -32,11 +32,6 @@ pub fn check(prop: &str, term: &str) -> Result<()> {
             "unsupported Lean expression"
         );
     }
-    let root = PathBuf::from(
-        env::var_os("OVERMIND_LEAN_ROOT")
-            .context("formal verification requires OVERMIND_LEAN_ROOT on the service")?,
-    )
-    .canonicalize()?;
     let mut nonce = [0u8; 16];
     getrandom::fill(&mut nonce).map_err(|_| anyhow::anyhow!("random source unavailable"))?;
     let suffix = u128::from_le_bytes(nonce);
@@ -51,53 +46,78 @@ pub fn check(prop: &str, term: &str) -> Result<()> {
     )?;
     let log = dir.path().join("log");
     let out = fs::File::create(&log)?;
-    let status = Command::new("/usr/bin/timeout")
-        .env_clear()
-        .env("PATH", "/usr/bin")
-        .args([
-            "-k",
-            "2",
-            "30",
-            "/usr/bin/prlimit",
-            "--fsize=1048576",
-            "--cpu=25",
-            "--",
-            "/usr/bin/bwrap",
-            "--unshare-all",
-            "--die-with-parent",
-            "--new-session",
-            "--ro-bind",
-            "/usr",
-            "/usr",
-            "--symlink",
-            "usr/lib",
-            "/lib",
-            "--symlink",
-            "usr/lib64",
-            "/lib64",
-            "--proc",
-            "/proc",
-            "--dev",
-            "/dev",
-            "--tmpfs",
-            "/tmp",
-            "--ro-bind",
-        ])
-        .arg(root)
-        .args(["/lean", "--ro-bind"])
-        .arg(check)
-        .args([
-            "/Check.lean",
-            "--",
-            "/lean/bin/lean",
-            "-j1",
-            "-M800",
-            "/Check.lean",
-        ])
-        .stdin(Stdio::null())
-        .stderr(out.try_clone()?)
-        .stdout(out)
-        .status()?;
+    let status = if let Some(host) = env::var_os("OVERMIND_SSH") {
+        Command::new("/usr/bin/timeout")
+            .args([
+                "-k",
+                "2",
+                "60",
+                "/usr/bin/ssh",
+                "-T",
+                "-oBatchMode=yes",
+                "-oConnectTimeout=8",
+                "--",
+            ])
+            .arg(host)
+            .args(["/usr/local/bin/overmind-run", "lean"])
+            .stdin(fs::File::open(&check)?)
+            .stderr(out.try_clone()?)
+            .stdout(out)
+            .status()?
+    } else {
+        let root = PathBuf::from(
+            env::var_os("OVERMIND_LEAN_ROOT")
+                .context("formal verification requires OVERMIND_LEAN_ROOT on the service")?,
+        )
+        .canonicalize()?;
+        Command::new("/usr/bin/timeout")
+            .env_clear()
+            .env("PATH", "/usr/bin")
+            .args([
+                "-k",
+                "2",
+                "30",
+                "/usr/bin/prlimit",
+                "--fsize=1048576",
+                "--cpu=25",
+                "--",
+                "/usr/bin/bwrap",
+                "--unshare-all",
+                "--die-with-parent",
+                "--new-session",
+                "--ro-bind",
+                "/usr",
+                "/usr",
+                "--symlink",
+                "usr/lib",
+                "/lib",
+                "--symlink",
+                "usr/lib64",
+                "/lib64",
+                "--proc",
+                "/proc",
+                "--dev",
+                "/dev",
+                "--tmpfs",
+                "/tmp",
+                "--ro-bind",
+            ])
+            .arg(root)
+            .args(["/lean", "--ro-bind"])
+            .arg(check)
+            .args([
+                "/Check.lean",
+                "--",
+                "/lean/bin/lean",
+                "-j1",
+                "-M800",
+                "/Check.lean",
+            ])
+            .stdin(Stdio::null())
+            .stderr(out.try_clone()?)
+            .stdout(out)
+            .status()?
+    };
     let output = fs::read_to_string(log)?;
     ensure!(
         status.success(),
