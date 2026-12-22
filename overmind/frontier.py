@@ -129,6 +129,17 @@ def reference(graph, key, kind=None):
     return node
 
 
+def experiment_owner(graph, experiment):
+    if "owner" in experiment:
+        return experiment["owner"]
+    # Legacy imports store worker identities in the reservation. Receipt
+    # hashes identify a capability, not a named actor.
+    slots = graph.sql("SELECT owner FROM theory_slots WHERE run=? AND 'breakthroughs/imports/' || key=?",
+                      (experiment["run"], experiment["path"]))
+    if slots and slots[0][0].startswith("attempt:"):
+        return slots[0][0].removeprefix("attempt:")
+
+
 def evidence_for(graph, experiment, evidence):
     if evidence is not None and not isinstance(evidence, str):
         raise ValueError("Expected a graph ID or SHA-256")
@@ -187,8 +198,16 @@ def execute(graph, actor, op, key=None, **args):
             entry = next((e for e in board["entries"] if e["seq"] == seq), None)
             if not entry or entry["tier"] == "rejected" or decision not in ("verified","rejected"):
                 raise ValueError("Choose a pending submission to verify or a live result to reject")
-            if decision == "verified" and entry["tier"] != "candidate":
-                raise ValueError("Only candidates can be verified")
+            if decision == "verified":
+                if entry["tier"] != "candidate":
+                    raise ValueError("Only candidates can be verified")
+                experiment = reference(graph, entry["experiment"], "experiment")
+                # Older versions logged operator UI submissions as dashboard.
+                submitter = "operator" if entry["actor"] == "dashboard" else entry["actor"]
+                if actor in (entry["actor"], submitter, experiment_owner(graph, experiment)):
+                    raise ValueError("Independent review required")
+            elif entry["tier"] == "verified" and actor != "operator":
+                raise ValueError("Only operator can retract verified results")
             before = {e["seq"] for e in board["leaders"]["verified"]}
             entry["tier"] = decision
             after = {e["seq"] for e in leaders(board["metrics"], (
@@ -207,7 +226,7 @@ def execute(graph, actor, op, key=None, **args):
             if op == "submit":
                 tier = args.get("tier","candidate")
                 if tier not in ("candidate","speculative"):
-                    raise ValueError("Verification requires operator review")
+                    raise ValueError("Independent review required")
                 event["tier"] = tier
                 for old in board["entries"]:
                     if (old["experiment"] == event["experiment"] and old["evidence"] == event["evidence"]

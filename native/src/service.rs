@@ -242,6 +242,12 @@ impl State {
                 Ok(v)
             }
             ("GET", "/api/work") => scheduler::overview(&self.conn.lock().unwrap()),
+            ("GET", p) if p.starts_with("/api/work/") => self.process(
+                actor,
+                Action::Show {
+                    id: p[10..].into(),
+                },
+            ),
             ("POST", "/api/work") => self.process(
                 actor,
                 Action::Work {

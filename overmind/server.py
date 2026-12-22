@@ -468,7 +468,7 @@ def make_handler(app: App, allowed_hosts: set[str], auth: Auth | None = None, be
                             raise ValueError("Manage frontiers on the central server")
                         if body.get("op") not in ("propose", "compare", "submit", "review", "priority"):
                             raise ValueError("Unknown frontier operation")
-                        out = app.om.research.graph(action="frontier", actor="dashboard", **body)
+                        out = app.om.research.graph(action="frontier", actor="operator", **body)
                     case ("GET", "work"):
                         out = app.work()
                     case ("POST", "work"):

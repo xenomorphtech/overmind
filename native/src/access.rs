@@ -155,6 +155,14 @@ impl Policy {
                 .iter()
                 .all(|k| e[*k].as_str().is_none_or(|id| self.can(id)))
     }
+    // Global leader changes and comparisons can reveal hidden submissions.
+    pub fn clean_event(&self, event: &mut V) {
+        if !self.all() {
+            for key in ["gained", "lost", "comparison"] {
+                event.as_object_mut().unwrap().remove(key);
+            }
+        }
+    }
     pub fn clean(&self, v: &mut V) {
         if self.all() {
             return;

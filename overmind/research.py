@@ -362,20 +362,21 @@ class Inbox:
     frontier_tool = {
         "name": "frontier",
         "description": "List shared numeric objectives, show or compare a frontier, declare an intent, "
-                       "withdraw an intent or submit an evidenced candidate for review. Checking a frontier "
-                       "subscribes this workstream to updates. Use your own reserved experiment for writes. "
+                       "withdraw an intent, submit evidence or review a submission by sequence number. Checking a frontier "
+                       "subscribes this workstream to updates. Submit only your own experiments. Verify only independent candidates. "
                        "Use a decimal string for value or a JSON object string for multiple metrics.",
         "parameters": {"type":"object", "properties":{
-            "op":{"type":"string", "enum":["list","show","compare","intent","withdraw","submit","limitation"]},
+            "op":{"type":"string", "enum":["list","show","compare","intent","withdraw","submit","limitation","review"]},
             **{k: {"type":"string"} for k in ("key","experiment","value","reason","evidence")},
+            "submission":{"type":"integer"}, "decision":{"type":"string","enum":["verified","rejected"]},
             "tier":{"type":"string","enum":["candidate","speculative"]}}, "required":["op"]},
     }
 
     def frontier(self, op, key=None, experiment=None, value=None, **options):
         from .graph import identifier
-        if op not in ("list","show","compare","intent","withdraw","submit","limitation"):
+        if op not in ("list","show","compare","intent","withdraw","submit","limitation","review"):
             raise ValueError("Unsupported worker action")
-        if op not in ("list","show","compare"):
+        if op not in ("list","show","compare","review"):
             self.check_owner(self.registry.canonical(experiment or ""))
         if isinstance(value, str) and value.lstrip().startswith("{"):
             value = json.loads(value, parse_float=str)

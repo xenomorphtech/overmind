@@ -179,9 +179,7 @@ pub fn visible_events(c: &Connection, p: &access::Policy, id: &str) -> Result<Ve
     if !p.all() {
         events.retain(|e| p.event(id, e));
         for e in &mut events {
-            for key in ["gained", "lost", "comparison"] {
-                e.as_object_mut().unwrap().remove(key);
-            }
+            p.clean_event(e);
         }
     }
     Ok(events)
@@ -196,16 +194,31 @@ pub fn filtered(c: &Connection, p: &access::Policy, mut record: V) -> Result<V> 
     p.clean(&mut record);
     Ok(record)
 }
-pub fn execute(c: &Connection, actor: &str, cmd: Frontier) -> Result<V> {
+fn authorize_review(actor: &str, entry: &V, owner: &str, decision: &str) -> Result<()> {
+    match (decision, entry["tier"].as_str()) {
+        ("verified", Some("candidate")) => ensure!(
+            entry["actor"] != actor && owner != actor,
+            "independent review required"
+        ),
+        ("rejected", Some("verified")) => ensure!(
+            actor == "operator",
+            "only operator can retract verified results"
+        ),
+        ("rejected", Some("candidate" | "speculative")) => {}
+        _ => bail!("invalid review"),
+    }
+    Ok(())
+}
+
+pub fn execute(c: &Connection, actor: &str, policy: &access::Policy, cmd: Frontier) -> Result<V> {
     use Frontier::*;
-    let policy = access::Policy::load(c, actor)?;
     if matches!(cmd, List) {
         let mut list = vec![];
         for b in rows(c, Some("frontier"))? {
             if policy.all() {
                 list.push(b)
             } else if policy.can(b["id"].as_str().unwrap()) {
-                list.push(filtered(c, &policy, b)?)
+                list.push(filtered(c, policy, b)?)
             }
         }
         return Ok(json!(list));
@@ -215,6 +228,7 @@ pub fn execute(c: &Connection, actor: &str, cmd: Frontier) -> Result<V> {
     let id = if let Some(k) = raw["key"].as_str() {
         let id = canonical(k)?;
         ensure!(id.starts_with('F'), "expected frontier ID");
+        ensure!(policy.can(&id), "record unavailable");
         id
     } else {
         allocate(c, "F", "frontier")?
@@ -254,7 +268,7 @@ pub fn execute(c: &Connection, actor: &str, cmd: Frontier) -> Result<V> {
         e["definition"] = json!({"kind":"frontier","tags":access::labels(&tags)?,"priority":priority,"owner":actor,"id":id,"title":title,"scope":scope,"metrics":m,"target":target});
     } else {
         previous = get(c, &id)?;
-        let visible = visible_events(c, &policy, &id)?;
+        let visible = visible_events(c, policy, &id)?;
         if matches!(cmd, History { .. }) {
             return Ok(json!(visible));
         }
@@ -308,7 +322,7 @@ pub fn execute(c: &Connection, actor: &str, cmd: Frontier) -> Result<V> {
             Submit { tier, .. } => {
                 ensure!(
                     tier == "candidate" || tier == "speculative",
-                    "operator review required"
+                    "independent review required"
                 );
                 e["tier"] = json!(tier);
                 for old in b["entries"].as_array().unwrap() {
@@ -326,18 +340,19 @@ pub fn execute(c: &Connection, actor: &str, cmd: Frontier) -> Result<V> {
                 decision,
                 ..
             } => {
-                ensure!(actor == "operator", "operator only");
                 let old = b["entries"]
                     .as_array()
                     .unwrap()
                     .iter()
                     .find(|x| x["seq"] == submission)
                     .context("unknown submission")?;
-                ensure!(
-                    (decision == "verified" && old["tier"] == "candidate")
-                        || (decision == "rejected" && old["tier"] != "rejected"),
-                    "invalid review"
-                );
+                let experiment = old["experiment"].as_str().context("missing experiment")?;
+                ensure!(policy.can(experiment), "record unavailable");
+                let record = get(c, experiment)?;
+                let owner = record["owner"]
+                    .as_str()
+                    .context("missing experiment owner")?;
+                authorize_review(actor, old, owner, &decision)?;
                 e["submission"] = json!(submission);
                 e["decision"] = json!(decision);
                 e["values"] = old["values"].clone();
@@ -371,7 +386,7 @@ pub fn execute(c: &Connection, actor: &str, cmd: Frontier) -> Result<V> {
         e["gained"] = json!(b.difference(&a).collect::<Vec<_>>());
         e["lost"] = json!(a.difference(&b).collect::<Vec<_>>());
     }
-    let saved = emit(c, actor, &id, &format!("frontier:{id}"), None, e)?;
+    let mut saved = emit(c, actor, &id, &format!("frontier:{id}"), None, e)?;
     events.push(saved.clone());
     let mut s = summary(project(events, None)?);
     for k in ["links", "techniques", "domains", "objects", "tags"] {
@@ -388,12 +403,48 @@ pub fn execute(c: &Connection, actor: &str, cmd: Frontier) -> Result<V> {
             &id,
         )?;
     }
+    policy.clean_event(&mut saved);
     Ok(if op == "propose" { s } else { saved })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn independent_review() {
+        for (submitter, owner, reviewer, allowed) in [
+            ("red", "red", "red", false),
+            ("operator", "red", "operator", false),
+            ("operator", "red", "red", false),
+            ("red", "operator", "operator", false),
+            ("red", "red", "blue", true),
+            ("red", "red", "operator", true),
+        ] {
+            let entry = json!({"tier":"candidate", "actor":submitter});
+            assert_eq!(
+                authorize_review(reviewer, &entry, owner, "verified").is_ok(),
+                allowed
+            );
+            assert!(authorize_review(reviewer, &entry, owner, "rejected").is_ok());
+        }
+    }
+
+    #[test]
+    fn review_transitions() {
+        for tier in ["speculative", "verified", "rejected"] {
+            let entry = json!({"tier":tier, "actor":"red"});
+            assert!(authorize_review("operator", &entry, "red", "verified").is_err());
+            assert_eq!(
+                authorize_review("blue", &entry, "red", "rejected").is_ok(),
+                tier == "speculative"
+            );
+            assert_eq!(
+                authorize_review("operator", &entry, "red", "rejected").is_ok(),
+                tier != "rejected"
+            );
+        }
+    }
 
     #[test]
     fn exact_ordering() {

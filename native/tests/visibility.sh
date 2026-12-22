@@ -29,10 +29,11 @@ act alice frontier propose --title personal --scope "D" --objective minimize >/d
 act bob experiment new --tags hidden >/dev/null
 printf 'hidden file' >artifact.txt
 act bob experiment register T1 --description "hidden measurement" --file artifact.txt >hidden
-act bob frontier submit F1 --experiment T1 --value 1 >/dev/null
+hidden_exp=$(act bob frontier submit F1 --experiment T1 --value 1 |jq .seq)
 act bob experiment new --tags shared >/dev/null
 act bob experiment register T2 --description "shared result" >shared
-act bob frontier submit F1 --experiment T2 --value 2 >/dev/null
+visible=$(act bob frontier submit F1 --experiment T2 --value 2 |jq .seq)
+hidden_board=$(act bob frontier submit F2 --experiment T2 --value 3 |jq .seq)
 act bob work new secret --priority critical --tags hidden >/dev/null
 act bob work new private --priority critical >/dev/null
 act bob work new shared --frontier F1 >/dev/null
@@ -63,6 +64,13 @@ deny act alice read "$(jq -r .sha256 hidden)"
 deny act alice read "$(jq -r '.files["artifact.txt"]' hidden)"
 deny act alice frontier show F2
 deny act alice history F2
+for decision in verified rejected; do
+  deny act alice frontier review F1 --submission "$hidden_exp" --decision "$decision" --reason hidden
+  deny act alice frontier review F2 --submission "$hidden_board" --decision "$decision" --reason hidden
+done
+act alice frontier review F1 --submission "$visible" --decision verified --reason reproduced |
+  jq -e '.actor=="alice" and (has("gained") or has("lost") | not)'
+act alice frontier show F1 |jq -e '.leaders.verified[0].review.actor=="alice"'
 deny act alice tag F2 --tags shared
 deny act alice run show G001
 deny act alice work claim R1

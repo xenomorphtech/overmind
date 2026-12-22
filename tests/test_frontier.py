@@ -29,12 +29,12 @@ class FrontierTest(unittest.TestCase):
         self.assertEqual(a, self.f("submit", experiment="T1", value="3.0"))
         self.assertEqual(self.f("compare", value="4")["result"], "first")
         self.assertEqual(self.f("compare", value="4", tier="candidate")["result"], "dominated")
-        self.f("review", submission=a["seq"], decision="verified", reason="reproduced")
+        self.f("review", actor="operator", submission=a["seq"], decision="verified", reason="reproduced")
         b = self.f("submit", experiment="T2", value="2")
-        v = self.f("review", submission=b["seq"], decision="verified", reason="reproduced")
+        v = self.f("review", actor="operator", submission=b["seq"], decision="verified", reason="reproduced")
         self.assertTrue(self.f("compare", value="2")["meets_target"])
         self.assertFalse(self.f("compare", value="2.000000000000000000001")["meets_target"])
-        self.f("review", submission=b["seq"], decision="rejected", reason="wrong units")
+        self.f("review", actor="operator", submission=b["seq"], decision="rejected", reason="wrong units")
         self.assertEqual(self.f("show", at=v["seq"])["leaders"]["verified"][0]["experiment"], "T002")
         self.assertEqual(self.f("list")[0]["leaders"]["verified"][0]["experiment"], "T001")
         self.assertEqual(len(self.reg.graph(action="notifications")), 5)
@@ -43,6 +43,28 @@ class FrontierTest(unittest.TestCase):
         self.assertEqual(self.reg.read(ref["sha256"]), "report")
         self.assertEqual(self.reg.read(ref["files"]["x.c"]), "int x;")
         self.assertEqual(len(self.reg.graph(action="show", key="F1")["links"]), 2)
+
+    def test_independent_review(self):
+        entry = self.f("submit", actor="operator", experiment="T1", value="3")
+
+        def review(actor, decision="verified"):
+            return self.f("review", actor=actor, submission=entry["seq"], decision=decision, reason="checked")
+
+        for actor in ("operator", "1"):  # submitter and reservation owner
+            with self.assertRaisesRegex(ValueError, "Independent review"):
+                review(actor)
+        peer = Inbox(self.reg, "run", "goal", "blue")
+        peer.frontier("review", "F1", submission=entry["seq"], decision="verified", reason="checked")
+        leader, = self.f("show")["leaders"]["verified"]
+        self.assertEqual(leader["review"]["actor"], "blue")
+        with self.assertRaisesRegex(ValueError, "Only operator"):
+            review("blue", "rejected")
+        review("operator", "rejected")
+
+        entry = self.f("submit", actor="red", experiment="T2", value="2")
+        with self.assertRaisesRegex(ValueError, "Independent review"):
+            review("red")
+        review("red", "rejected")
 
     def test_multi(self):
         key = self.f("propose", title="Quality", scope="A",

@@ -50,13 +50,27 @@ deny act red frontier submit F001 --experiment T1 --value NaN
 act red frontier intent F001 --experiment T1 --value 1 --reason test >/dev/null
 seq=$(act red frontier submit F001 --experiment T1 --value 3 |jq .seq)
 deny act red frontier review F001 --submission "$seq" --decision verified --reason self
-act operator frontier review F001 --submission "$seq" --decision verified --reason reviewed >/dev/null
+act blue frontier review F001 --submission "$seq" --decision verified --reason reviewed >/dev/null
+act green frontier show F001 |jq -e --argjson seq "$seq" '.leaders.verified[0] | .seq==$seq and .review.actor=="blue"'
+deny act blue frontier review F001 --submission "$seq" --decision rejected --reason retract
+deny act red frontier review F001 --submission "$seq" --decision rejected --reason retract
 act green frontier compare F001 --value 3.0000000000000000001 |jq -e '.result=="dominated" and .meets_target==false'
 act red frontier submit F001 --experiment T1 --value 2 >/dev/null
 seq2=$(act red frontier submit F001 --experiment T1 --value 2.0|jq .seq)
 act operator frontier review F001 --submission "$seq2" --decision verified --reason reproduced >/dev/null
 act operator frontier review F001 --submission "$seq2" --decision rejected --reason retracted >/dev/null
 act red frontier list|jq -e '.[0].leaders.verified[0].values.value=="3" and .[0].intents==0'
+delegated=$(act operator frontier submit F001 --experiment T1 --value 4 |jq .seq)
+deny act operator frontier review F001 --submission "$delegated" --decision verified --reason submitter
+deny act red frontier review F001 --submission "$delegated" --decision verified --reason owner
+act red frontier review F001 --submission "$delegated" --decision rejected --reason withdraw >/dev/null
+act operator experiment new >/dev/null
+act operator experiment register T2 --description report >/dev/null
+owned=$(act operator frontier submit F001 --experiment T2 --value 5 |jq .seq)
+deny act operator frontier review F001 --submission "$owned" --decision verified --reason self
+act blue frontier review F001 --submission "$owned" --decision verified --reason reproduced >/dev/null
+spec=$(act red frontier submit F001 --experiment T1 --tier speculative --value 6 |jq .seq)
+act blue frontier review F001 --submission "$spec" --decision rejected --reason unsupported >/dev/null
 act red frontier propose --title tradeoff --scope measurements --metrics '{"time":"minimize","quality":"maximize"}' >/dev/null
 for p in '{"time":"1","quality":"3"}' '{"time":"2","quality":"5"}' '{"time":"4","quality":"4"}'; do
  act red frontier submit F002 --experiment T1 --value "$p" >/dev/null

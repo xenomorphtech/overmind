@@ -57,6 +57,8 @@ fn infer(profile: &V, model: &str, task: &V, provider: &str) -> Result<String> {
                 "--no-server",
                 "--sandbox",
                 "--disable-slash-commands",
+                "--settings",
+                r#"{"allowNonWorkspaceAccess":false,"permissions":{"deny":["command(*)","write(*)","edit(*)"]}}"#,
                 "--model",
                 model,
                 "--print-timeout",
@@ -68,11 +70,23 @@ fn infer(profile: &V, model: &str, task: &V, provider: &str) -> Result<String> {
             .env_remove("OVERMIND_PROFILE")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()
             .context("start authenticated agy client")?;
         let out = child.wait_with_output()?;
-        ensure!(out.status.success(), "model exited {}", out.status);
-        return Ok(String::from_utf8(out.stdout)?.trim().to_owned());
+        ensure!(
+            out.status.success(),
+            "model exited {}: {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+        let text = String::from_utf8(out.stdout)?.trim().to_owned();
+        ensure!(
+            !text.is_empty(),
+            "empty model response: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+        return Ok(text);
     }
     let url = env::var("OVERMIND_MODEL_URL")
         .context("set OVERMIND_MODEL_URL to a chat completions endpoint")?;

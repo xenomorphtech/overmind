@@ -1167,12 +1167,132 @@ async function openFrontier(key) {
       const reason=el("input",{placeholder:"Review rationale", "aria-label":"Review rationale"});
       const review=decision=>update({op:"review",submission:e.seq,decision,reason:reason.value});
       row.append(reason);
-      if (e.tier==="candidate") row.append(action("Verify",()=>review("verified")));
+      if (e.tier==="candidate") {
+        if (e.actor==="operator" || e.actor==="dashboard")
+          row.append(el("span.muted",{text:"Operator submissions need an independent reviewer."}));
+        else row.append(action("Verify",()=>review("verified")));
+      }
       row.append(action(e.tier==="verified"?"Retract":"Reject",()=>review("rejected")));
     }
     kids.push(row);
   }
   show(kids);
+}
+
+async function openWork(item) {
+  const id = typeof item === "string" ? item : item.id;
+  let x = typeof item === "object" ? item : null;
+  if (NATIVE) {
+    try { x = await api("/work/" + encodeURIComponent(id)); }
+    catch (e) { if (!x) { $("work-error").textContent = e.message; return; } }
+  }
+  const error = el("div.err", {role: "alert"});
+  const fmtTs = ts => ts ? new Date(ts * 1000).toLocaleString() : null;
+  const artifactRow = (name, digest) => {
+    const pre = el("pre", {hidden: true});
+    let cached = null;
+    const load = async () => {
+      if (cached === null) cached = (await api("/research/" + digest)).text;
+      return cached;
+    };
+    const viewBtn = el("button", {text: "View", onclick: async () => {
+      if (!pre.hidden) { pre.hidden = true; viewBtn.textContent = "View"; return; }
+      viewBtn.disabled = true; error.textContent = "";
+      try { pre.textContent = await load(); pre.hidden = false; viewBtn.textContent = "Hide"; }
+      catch (e) { error.textContent = e.message; }
+      finally { viewBtn.disabled = false; }
+    }});
+    const dlBtn = el("button", {text: "Download", onclick: async () => {
+      dlBtn.disabled = true; error.textContent = "";
+      try {
+        const text = await load();
+        const blob = new Blob([text], {type: "text/plain;charset=utf-8"});
+        const url = URL.createObjectURL(blob);
+        const a = el("a", {href: url, download: name});
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } catch (e) { error.textContent = e.message; }
+      finally { dlBtn.disabled = false; }
+    }});
+    return el("div", {style: "margin:8px 0"},
+      el("div.row", {style: "align-items:center;padding:0"},
+        el("strong.mono", {text: name}),
+        el("span.muted.mono", {text: digest.slice(0, 12)}),
+        viewBtn, dlBtn),
+      pre);
+  };
+
+  const statusCls = x.status === "satisfied" ? ".proved" : x.status === "active" ? ".working" : x.status === "failed" ? ".refuted" : "";
+  const metaChips = [
+    el("span.chip" + statusCls, {text: x.status || "unknown"}),
+    el("span.chip", {text: (x.priority || "normal") + " priority"}),
+    x.implement ? el("span.chip", {text: "implement: " + x.implement}) : null,
+    ...(x.tags || []).map(t => el("span.chip.tag", {text: t})),
+  ].filter(Boolean);
+
+  const kv = [];
+  const addKv = (k, v) => { if (v != null && v !== "") kv.push(el("dt", {text: k}), typeof v === "string" ? el("dd", {text: v}) : el("dd", {}, v)); };
+  addKv("ID", x.id);
+  addKv("Owner", x.owner || "—");
+  addKv("Creator", x.creator || "—");
+  if (x.created) addKv("Created", fmtTs(x.created));
+  if (x.started) addKv("Started", fmtTs(x.started));
+  if (x.frontier) addKv("Frontier", el("button.link", {text: x.frontier, onclick: () => openFrontier(x.frontier)}));
+  if (x.run) addKv("Run", el("button.link", {text: x.run, onclick: () => { $("d-view").close(); loadRuns(x.run); }}));
+  if ((x.deliverables || []).length) addKv("Deliverables", x.deliverables.join(", "));
+  if ((x.depends_on || []).length) addKv("Depends on", x.depends_on.join(", "));
+
+  const kids = [
+    el("h2", {text: x.id + " · " + x.title}),
+    el("div", {style: "display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:12px"},
+      ...metaChips,
+      el("span", {style: "margin-left:auto"}),
+      el("button", {text: "Refresh", onclick: () => openWork(x.id)})),
+    el("dl.kv", {}, ...kv),
+  ];
+
+  if (x.title && x.title.length > 120) {
+    kids.push(el("h3", {text: "Request"}), el("div.box", {style: "max-height:none", text: x.title}));
+  }
+  if (x.prompt_sha256) {
+    kids.push(el("h3", {text: "Prompt brief"}), artifactRow("PROMPT.md", x.prompt_sha256));
+  }
+
+  let copyText = typeof x.result === "string" ? x.result : (x.result ? JSON.stringify(x.result, null, 2) : "");
+  if (x.result != null && x.result !== "") {
+    let parsed = null;
+    if (x.implement && typeof x.result === "string") {
+      try { parsed = JSON.parse(x.result); } catch (_) {}
+    }
+    if (parsed && typeof parsed === "object" && parsed.checks) {
+      if (parsed.summary) kids.push(el("h3", {text: "Summary"}), el("div.box", {style: "max-height:none", text: parsed.summary}));
+      kids.push(el("h3", {text: "Remote checks"}));
+      for (const [lang, chk] of Object.entries(parsed.checks)) {
+        kids.push(
+          el("div", {style: "margin:8px 0"},
+            el("div.row", {style: "align-items:center;padding:0;margin-bottom:4px"},
+              el("strong", {text: lang}),
+              el("span.chip" + (chk.exit === 0 ? ".proved" : ".refuted"), {text: "exit " + chk.exit})),
+            chk.output ? el("pre", {text: chk.output}) : null,
+            chk.source ? el("details", {}, el("summary", {text: "Source (" + lang + ")"}), el("pre", {text: chk.source})) : null));
+      }
+    } else {
+      kids.push(el("h3", {text: "Result"}), el("div.box", {style: "max-height:none", text: copyText}));
+    }
+  } else {
+    kids.push(el("h3", {text: "Result"}), el("p.muted", {text: "No result yet."}));
+  }
+
+  if (x.result_files && Object.keys(x.result_files).length) {
+    kids.push(el("h3", {text: "Delivered files"}),
+      ...Object.entries(x.result_files).map(([name, digest]) => artifactRow(name, digest)));
+  }
+  if (x.files && Object.keys(x.files).length) {
+    kids.push(el("h3", {text: "Input files"}),
+      ...Object.entries(x.files).map(([name, digest]) => artifactRow(name, digest)));
+  }
+  kids.push(error);
+  show(kids, copyText || undefined);
 }
 
 let boardBusy = false, boardKey = "";
@@ -1230,8 +1350,8 @@ async function refreshWork() {
         x.owner ? x.owner : null,
         x.demand ? "requested by " + x.demand : null,
       ].filter(Boolean).join(" · ");
-      return el("div.row",{}, el("span.mono",{text:x.id}),
-        el("div.grow",{},x.run ? link(x.run,short(x.title,180)) : el("span",{text:short(x.title,180)}),
+      return el("div.row",{}, el("button.link.mono",{text:x.id, onclick:()=>openWork(x)}),
+        el("div.grow",{},x.run ? link(x.run,short(x.title,180)) : el("button.link",{text:short(x.title,180), onclick:()=>openWork(x)}),
           el("div.subtitle",{}, el("span",{text:meta}), ...tags)),
         el("span.chip" + (running ? ".working" : x.status==="failed" ? ".refuted" : ""),{text:running ? phases[running.phase] : x.status}));
     };

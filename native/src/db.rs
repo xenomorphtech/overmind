@@ -155,11 +155,7 @@ pub fn inbox(c: &Connection, actor: &str, after: i64) -> Result<V> {
         if !policy.event(&entity, &event) {
             continue;
         }
-        if !policy.all() {
-            for k in ["gained", "lost", "comparison"] {
-                event.as_object_mut().unwrap().remove(k);
-            }
-        }
+        policy.clean_event(&mut event);
         out.push(json!({"id":id,"event":event}));
         if out.len() == 50 {
             break;
@@ -387,7 +383,7 @@ pub fn execute(c: &Connection, actor: &str, peers: &[String], a: Action) -> Resu
             json!({"acknowledged":c.execute("DELETE FROM inbox WHERE actor=? AND event=?",(actor,id))?==1,"id":id}),
         ),
         Experiment { command } => experiment(c, actor, command),
-        Frontier { command } => frontier::execute(c, actor, command),
+        Frontier { command } => frontier::execute(c, actor, &policy, command),
         Read { digest } => Ok(
             json!({"text":c.query_row("SELECT body FROM objects WHERE hash=?",[digest],|r|r.get::<_,String>(0))?}),
         ),
