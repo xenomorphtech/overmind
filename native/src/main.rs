@@ -1,12 +1,15 @@
 mod access;
+mod astra;
 mod auth;
 mod db;
 mod frontier;
 mod lean;
 mod profile;
+mod roles;
 mod runs;
 mod scheduler;
 mod service;
+mod tree;
 mod worker;
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand};
@@ -19,6 +22,7 @@ use std::{
 };
 
 const BOOT: &str = include_str!("../BOOTSTRAP.md");
+const GUIDE: &str = include_str!("../README.md");
 fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -53,6 +57,17 @@ enum Command {
     },
     /// Run the loopback server
     Serve { dir: PathBuf },
+    /// Print the full guide (offline)
+    Docs,
+    /// Set the dashboard password of a state directory, read from the terminal or stdin
+    Passwd {
+        dir: PathBuf,
+        /// Generate a password and print it
+        #[arg(long)]
+        generate: bool,
+    },
+    /// Copy every visible experiment with its description and files into a new directory
+    Export { dir: PathBuf },
     /// Read a request's status and result, optionally waiting up to N seconds
     Result {
         id: String,
@@ -238,6 +253,10 @@ enum Action {
         rpm: Option<u32>,
         #[arg(long)]
         inflight: Option<u32>,
+        /// Tokens per minute as reported by workers (0 for no limit)
+        #[arg(long)]
+        #[serde(default)]
+        tpm: Option<u64>,
     },
     /// Acquire a short-lived compute or inference slot for a claimed request
     Acquire {
@@ -245,8 +264,15 @@ enum Action {
         #[arg(long)]
         provider: Option<String>,
     },
+    /// Release the slot, optionally reporting the tokens used
     Release {
         id: String,
+        #[arg(long, default_value_t = 0)]
+        #[serde(default)]
+        input: u32,
+        #[arg(long, default_value_t = 0)]
+        #[serde(default)]
+        output: u32,
     },
 }
 #[derive(Subcommand, Serialize, Deserialize, Debug)]
@@ -463,6 +489,32 @@ fn call(profile: &V, action: &Action) -> Result<V> {
     }
     Ok(v)
 }
+/// Polls a request until it settles or `wait` seconds pass.
+fn await_result(profile: &V, id: &str, wait: u64) -> Result<V> {
+    let start = std::time::Instant::now();
+    let action = Action::Show { id: id.into() };
+    loop {
+        let item = call(profile, &action)?;
+        ensure!(item["kind"] == "request", "expected a request ID");
+        if matches!(item["status"].as_str(), Some("satisfied" | "cancelled"))
+            || start.elapsed().as_secs() >= wait
+        {
+            let mut result = item["result"].clone();
+            if item["implement"].is_string()
+                && let Some(raw) = result.as_str()
+                && let Ok(parsed) = serde_json::from_str::<V>(raw)
+            {
+                result = parsed;
+            }
+            let mut out = json!({"id":item["id"],"status":item["status"],"result":result});
+            if item["result_files"].is_object() {
+                out["result_files"] = item["result_files"].clone();
+            }
+            return Ok(out);
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
 fn main() -> Result<()> {
     let args = if env::args_os().len() == 1 {
         Command::Bootstrap
@@ -472,6 +524,8 @@ fn main() -> Result<()> {
     match args {
         Command::Profile { command } => profile::execute(command)?,
         Command::Bootstrap => print!("{BOOT}"),
+        Command::Docs => print!("{GUIDE}"),
+        Command::Passwd { dir, generate } => passwd(&dir, generate)?,
         Command::Serve { dir } => service::serve(dir)?,
         Command::Init { dir, agents, port } => service::init(dir, agents, port)?,
         _ => {
@@ -480,52 +534,34 @@ fn main() -> Result<()> {
             )?;
             let profile = profile::load(&selected)?;
             if let Command::Result { id, wait, out_dir } = args {
-                let start = std::time::Instant::now();
-                let action = Action::Show { id };
-                loop {
-                    let item = call(&profile, &action)?;
-                    ensure!(item["kind"] == "request", "expected a request ID");
-                    if matches!(item["status"].as_str(), Some("satisfied" | "cancelled"))
-                        || start.elapsed().as_secs() >= wait
-                    {
-                        let mut result = item["result"].clone();
-                        if item["implement"].is_string()
-                            && let Some(raw) = result.as_str()
-                            && let Ok(parsed) = serde_json::from_str::<V>(raw)
-                        {
-                            result = parsed;
-                        }
-                        let mut out = json!({"id":item["id"],"status":item["status"],"result":result});
-                        if item["result_files"].is_object() {
-                            out["result_files"] = item["result_files"].clone();
-                        }
-                        if item["status"] == "satisfied"
-                            && let Some(dir) = out_dir.as_ref()
-                            && let Some(map) = item["result_files"].as_object()
-                        {
-                            fs::create_dir_all(dir)?;
-                            let mut written = vec![];
-                            for (name, digest_val) in map {
-                                ensure!(db::valid_filename(name), "invalid deliverable filename");
-                                let digest = digest_val
-                                    .as_str()
-                                    .context("invalid deliverable digest")?
-                                    .to_owned();
-                                let body = call(&profile, &Action::Read { digest })?;
-                                let text = body["text"]
-                                    .as_str()
-                                    .context("missing deliverable content")?;
-                                let dest = dir.join(name);
-                                fs::write(&dest, text)?;
-                                written.push(dest.display().to_string());
-                            }
-                            out["written"] = json!(written);
-                        }
-                        println!("{out}");
-                        return Ok(());
+                let mut out = await_result(&profile, &id, wait)?;
+                if out["status"] == "satisfied"
+                    && let Some(dir) = out_dir.as_ref()
+                    && let Some(map) = out["result_files"].as_object()
+                {
+                    fs::create_dir_all(dir)?;
+                    let mut written = vec![];
+                    for (name, digest_val) in map {
+                        ensure!(db::valid_filename(name), "invalid deliverable filename");
+                        let digest = digest_val
+                            .as_str()
+                            .context("invalid deliverable digest")?
+                            .to_owned();
+                        let body = call(&profile, &Action::Read { digest })?;
+                        let text = body["text"]
+                            .as_str()
+                            .context("missing deliverable content")?;
+                        let dest = dir.join(name);
+                        fs::write(&dest, text)?;
+                        written.push(dest.display().to_string());
                     }
-                    std::thread::sleep(Duration::from_secs(1));
+                    out["written"] = json!(written);
                 }
+                println!("{out}");
+                return Ok(());
+            }
+            if let Command::Export { dir } = &args {
+                return export(&profile, dir);
             }
             if let Command::Worker {
                 model,
@@ -536,17 +572,12 @@ fn main() -> Result<()> {
             } = args
             {
                 if provider == "astra" {
-                    use std::os::unix::process::CommandExt;
-                    let mut cmd = std::process::Command::new("python3");
-                    cmd.args(["-m", "overmind.astra", "--model", &model])
-                        .env("OVERMIND_BIN", env::current_exe()?);
-                    if once {
-                        cmd.arg("--once");
-                    }
-                    if implementation {
-                        cmd.arg("--implementation");
-                    }
-                    return Err(cmd.exec()).context("start Astra worker");
+                    let excluded = exclude_tags.unwrap_or_default();
+                    let excluded: Vec<_> = excluded
+                        .into_iter()
+                        .filter(|s| !s.trim().is_empty())
+                        .collect();
+                    return astra::drive(&profile, &model, once, implementation, &excluded);
                 }
                 ensure!(
                     !implementation,
@@ -560,6 +591,21 @@ fn main() -> Result<()> {
             }
             if let Command::Client(mut action) = args {
                 match &mut action {
+                    Action::Run {
+                        command:
+                            runs::Run::New {
+                                evidence_file,
+                                evidence,
+                                ..
+                            },
+                    } => {
+                        if let Some(path) = evidence_file.take() {
+                            *evidence = Some(fs::read_to_string(&path)?);
+                        }
+                    }
+                    Action::Run {
+                        command: runs::Run::Split { file, strategy, .. },
+                    } => *strategy = serde_json::from_str(&fs::read_to_string(&*file)?)?,
                     Action::Experiment {
                         command: Experiment::Register { file, files, .. },
                     } => {
@@ -604,6 +650,72 @@ fn main() -> Result<()> {
             }
         }
     }
+    Ok(())
+}
+fn passwd(dir: &std::path::Path, generate: bool) -> Result<()> {
+    use std::io::IsTerminal;
+    let line = || -> Result<String> {
+        let mut s = String::new();
+        std::io::stdin().read_line(&mut s)?;
+        Ok(s.trim_end_matches(['\r', '\n']).to_owned())
+    };
+    let password = if generate {
+        profile::token()?
+    } else if std::io::stdin().is_terminal() {
+        let echo = |mode: &str| std::process::Command::new("stty").arg(mode).status();
+        ensure!(echo("-echo")?.success(), "cannot hide terminal input");
+        eprint!("New dashboard password: ");
+        let first = line();
+        eprint!("\nAgain: ");
+        let second = line();
+        echo("echo")?;
+        eprintln!();
+        let first = first?;
+        ensure!(first == second?, "passwords do not match");
+        first
+    } else {
+        line()?
+    };
+    auth::set_password(dir, &password)?;
+    if generate {
+        println!("{password}")
+    }
+    eprintln!("Password set. Restart the server to apply it.");
+    Ok(())
+}
+fn export(profile: &V, dir: &std::path::Path) -> Result<()> {
+    let found = call(
+        profile,
+        &Action::Search {
+            query: String::new(),
+            kind: Some("experiment".into()),
+            technique: None,
+            domain: None,
+            object: None,
+            related: None,
+        },
+    )?;
+    let read = |digest: &V| -> Result<String> {
+        let digest = digest.as_str().context("missing digest")?.to_owned();
+        let body = call(profile, &Action::Read { digest })?;
+        Ok(body["text"].as_str().context("missing text")?.to_owned())
+    };
+    fs::create_dir(dir)?;
+    let items = tree::list(&found);
+    for item in items {
+        let id = db::canonical(item["id"].as_str().context("missing ID")?)?;
+        let own = dir.join(id);
+        fs::create_dir_all(own.join("files"))?;
+        fs::write(own.join("record.json"), serde_json::to_string_pretty(item)?)?;
+        if item["sha256"].is_string() {
+            fs::write(own.join("description.md"), read(&item["sha256"])?)?;
+        }
+        for (name, digest) in item["files"].as_object().into_iter().flatten() {
+            ensure!(db::valid_filename(name), "invalid filename");
+            fs::write(own.join("files").join(name), read(digest)?)?;
+        }
+    }
+    println!("{}", json!({"experiments":items.len(),"directory":dir}));
     Ok(())
 }
 fn read_files(file: &mut Vec<PathBuf>) -> Result<V> {

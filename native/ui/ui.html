@@ -37,12 +37,20 @@ h1, h2, h3 { margin: 0; font-weight: 600; }
 .mono { font-family: var(--mono); font-size: 12px; }
 .muted { color: var(--muted); }
 
-header { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; padding: 8px 14px;
-  background: var(--surface); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
-header h1 { font-size: 15px; letter-spacing: .02em; margin-right: 6px; }
-header select { max-width: 44vw; }
+header { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; padding: 8px 16px;
+  background: var(--surface); border-bottom: 1px solid var(--line); min-width: 0; flex-wrap: wrap; }
+header h1 { font-size: 15px; letter-spacing: .02em; margin-right: 8px; }
 header .spacer { flex: 1; }
-#stats { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+header .quiet, header nav button { border-color: transparent; background: none; }
+header .quiet:hover, header nav button:hover { background: var(--sunken); border-color: transparent; }
+header nav { display: flex; gap: 2px; }
+header nav button[aria-current] { background: var(--accent-bg); color: var(--accent); font-weight: 600; }
+#runs { width: 300px; min-width: 0; }
+@media (max-width: 1000px) { #runs { width: 170px; } }
+#runbar { flex: 1 0 100%; display: flex; align-items: center; gap: 8px; min-width: 0; border-top: 1px solid var(--line);
+  margin: 0 -16px -8px; padding: 6px 16px; }
+#stats { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 13px;
+  font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 .chip { display: inline-flex; align-items: center; gap: 5px; padding: 1px 8px; border-radius: 999px; font-size: 12px;
   font-weight: 600; white-space: nowrap; background: var(--dead-bg); color: var(--muted); }
@@ -102,29 +110,33 @@ details > summary { cursor: pointer; color: var(--muted); margin: 4px 0; }
 ul.plain { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; }
 .row { display: flex; gap: 8px; align-items: baseline; font-size: 13px; }
 .row .grow { flex: 1; min-width: 0; }
+.row.mid { align-items: center; }
 .task { border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; width: 100%; text-align: left; display: block; }
 .task .sum { color: var(--muted); font-size: 12.5px; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .note { border-left: 3px solid var(--line); padding-left: 8px; }
 .note.hint { border-color: var(--accent); } .note.review { border-color: var(--warn); } .note.failed_strategy { border-color: var(--bad); }
 
-footer { grid-column: 1 / -1; background: var(--surface); border-top: 1px solid var(--line); height: 250px;
-  display: flex; flex-direction: column; }
-footer.closed { height: auto; } footer.closed #events { display: none; }
-footer:not(.busy) { height: 190px; } footer.closed:not(.busy), footer.closed { height: auto; }
+footer { grid-column: 1 / -1; background: var(--surface); border-top: 1px solid var(--line); height: 210px; display: grid;
+  grid-template-rows: auto minmax(0, 1fr); grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+footer #logbar, footer:not(.busy) #events { grid-column: 1 / -1; }
+footer:not(.busy) { height: 170px; } footer.closed { height: auto !important; } footer.closed #events { display: none; }
 #logbar { display: flex; align-items: center; gap: 10px; padding: 5px 14px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
 #logbar .grow { flex: 1; }
-#queues { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); border-bottom: 1px solid var(--line); }
+#queues { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); min-height: 0; border-right: 1px solid var(--line); }
 #queues[hidden], footer.closed #queues { display: none; }
-#queues section { min-width: 0; }
+#queues section { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 #queues section + section { border-left: 1px solid var(--line); }
-#queues h3 { padding: 6px 14px 0; font-size: 12px; }
-#pending { display: grid; gap: 4px; padding: 7px 12px; max-height: 128px; overflow-y: auto; }
-#pending button { text-align: left; display: flex; gap: 8px; align-items: center; min-width: 0; }
-#pending button b { color: var(--warn); font-size: 12px; flex: none; }
-#pending button span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-#running:empty::after { content: "No active jobs"; color: var(--muted); }
-#pending:empty::after { content: "No jobs waiting"; color: var(--muted); }
-#running { display: flex; gap: 8px; padding: 7px 14px; overflow-x: auto; border-bottom: 1px solid var(--line); flex: none; }
+#queues h3 { padding: 8px 14px 4px; font-size: 12px; color: var(--muted); }
+#running, #pending { overflow-y: auto; min-height: 0; flex: 1; }
+#pending button { display: flex; gap: 8px; align-items: baseline; width: 100%; padding: 5px 14px; text-align: left;
+  border: 0; border-radius: 0; background: none; font-size: 13px; }
+#pending button:hover { background: var(--sunken); }
+#pending button b { color: var(--muted); font-size: 12px; font-weight: 500; flex: none; }
+#pending button span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0; }
+#running { display: grid; gap: 8px; padding: 4px 14px 10px; align-content: start; }
+#running:empty::after { content: "No active jobs"; color: var(--muted); font-size: 13px; }
+#pending:empty::after { content: "No jobs waiting"; color: var(--muted); font-size: 13px; padding: 4px 14px; }
+#running .tcard { width: 100%; }
 
 .tcard { flex: none; width: 300px; text-align: left; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--line);
   border-left: 4px solid var(--accent); background: var(--surface); display: grid; gap: 3px; font-size: 12.5px; }
@@ -182,7 +194,16 @@ dialog:not(#catalog)[open] {
 dialog .dialog-bar h2 { flex: 1; min-width: 0; margin: 0; overflow-wrap: anywhere; }
 dialog > form[method=dialog], #v-body { overflow: auto; min-width: 0; padding: 16px 18px; overscroll-behavior: contain; overflow-wrap: anywhere; }
 #v-body pre { overflow-x: auto; max-width: 100%; background: var(--sunken); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; font: 12.5px/1.5 var(--mono); }
-dialog.wide { width: min(1440px, 96vw); max-width: 96vw; }
+dialog.wide { width: min(1000px, 96vw); max-width: 96vw; }
+.formline { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; margin: 10px 0; }
+.formline label { margin: 0; flex: 1 1 150px; } .formline label.fix { flex: 0 0 auto; }
+.formline select { font-weight: 400; }
+.formline input { display: block; width: 100%; margin-top: 4px; font-weight: 400; } .formline select { display: block; margin-top: 4px; }
+.entries { display: grid; gap: 8px; }
+.entries > div { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+.entries p { margin: 6px 0 0; } .entries .row { align-items: center; font-size: 14px; }
+.entries .formline { margin: 10px 0 0; align-items: center; } .entries .formline input { flex: 1 1 200px; width: auto; margin: 0; }
+.kv.lead { font-size: 14px; margin-top: 12px; }
 dialog::backdrop { background: rgba(0, 0, 0, .45); }
 dialog h2 { font-size: 16px; margin-bottom: 10px; }
 dialog label { display: block; margin: 10px 0 3px; font-weight: 600; font-size: 13px; }
@@ -202,6 +223,7 @@ dialog .err { color: var(--bad); margin-top: 8px; min-height: 1.2em; }
 #cat-filters #cat-q { flex:3; min-width:155px; }
 #cat-kinds button, #cat-tabs button { border-color:transparent; }
 #catalog button[aria-pressed=true] { background:var(--accent-bg); color:var(--accent); font-weight:600; }
+#catalog .entry[aria-pressed=true] { color:var(--ink); font-weight:400; }
 #cat-main { display:grid; grid-template-columns:minmax(290px,34%) 1fr; min-height:0; }
 #cat-results, #cat-reader { min-width:0; overflow:auto; overflow-wrap:anywhere; }
 #cat-results { background:var(--bg); border-right:1px solid var(--line); }
@@ -227,24 +249,55 @@ dialog .err { color: var(--bad); margin-top: 8px; min-height: 1.2em; }
   #cat-results { border-bottom:1px solid var(--line); }
 }
 body.overview {grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
-.overview :is(#canvas,#log,#detail,#runchip,#stats,#b-start,#b-pause,#b-stop,#b-report,#b-neon,#b-delete),
+.overview :is(#canvas,#log,#detail,#runbar),
 body:not(.overview) #workboard {display:none}
-#workboard {overflow:auto;background:var(--bg);padding:clamp(14px,3vw,42px)}
-.board {max-width:1250px;margin:auto;display:grid;grid-template-columns:minmax(0,1.8fr) minmax(290px,1fr);gap:24px}
-.board h2 {font-size:18px;display:flex;align-items:center;justify-content:space-between;gap:12px}
-#frontiers {max-height:min(40vh, 420px);overflow-y:auto}
-.board .box {border:1px solid var(--line);border-radius:10px;background:var(--surface);overflow:hidden;margin:14px 0}
-.board .row {display:flex;align-items:center;gap:12px;padding:14px 16px;overflow-wrap:anywhere}
+#workboard {overflow:auto;background:var(--bg);padding:20px clamp(12px,2.5vw,32px) 32px}
+.board {max-width:1320px;margin:auto;display:grid;grid-template-columns:minmax(0,1.9fr) minmax(280px,1fr);gap:0 24px;align-items:start}
+.board h2 {font-size:15px;display:flex;align-items:center;gap:8px;min-height:32px;margin-top:20px}
+.board section > h2:first-child, #frontier-panel h2 {margin-top:0}
+.board .box {padding:0;max-height:none;overflow:hidden;white-space:normal;border-radius:10px;background:var(--surface);margin:6px 0 0}
+.board .row {display:flex;align-items:center;gap:12px;padding:10px 14px;font-size:13.5px;overflow-wrap:anywhere}
 .board .row + .row {border-top:1px solid var(--line)}
 .board .grow {flex:1;min-width:0}
-.board .subtitle {margin-top:4px;font-size:13px;color:var(--muted);display:flex;flex-wrap:wrap;align-items:center;gap:6px}
-.board .chip.tag {font-size:11.5px;font-weight:500;padding:1px 7px;background:var(--accent-bg);color:var(--accent)}
-.board .row .mono {color:var(--muted)}
-.board .row button.link {overflow-wrap:anywhere}
+.board .key {flex:none;width:3.4em;color:var(--muted);font:12px var(--mono)}
+.board .title {display:block;width:100%;color:var(--ink);font-weight:550;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.board button.title:hover {color:var(--accent);text-decoration:underline}
+.board .subtitle {margin-top:2px;font-size:12.5px;color:var(--muted);display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px}
+.board .subtitle b {color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums}
+.chip.tag {font-size:11.5px;font-weight:500;padding:0 7px;background:none;border:1px solid var(--line);color:var(--muted)}
 .board .chip {flex-shrink:0}
+.board .time {flex:none;min-width:3.2em;text-align:right;color:var(--muted);font-size:12.5px;font-variant-numeric:tabular-nums}
+.board details {margin-top:14px}
+.chip.critical {background:var(--bad-bg);color:var(--bad)}
+.chip.high {background:var(--warn-bg);color:var(--warn)}
+.meter {display:flex;gap:3px;margin-top:7px}
+.meter i {flex:1;max-width:44px;height:5px;border-radius:3px;background:var(--line)}
+.meter i.on {background:var(--accent)}
 #work-error {color:var(--bad)}
-@media(max-width:800px){.board{grid-template-columns:minmax(0,1fr)}.board section+section{grid-row:1}.board .row{padding:10px;gap:8px}}
-#provider-list .provider {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:10px;padding:16px 0;border-top:1px solid var(--line)}
+@media(max-width:800px){
+  .board{grid-template-columns:minmax(0,1fr)}
+  .board section + section > h2:first-child{margin-top:20px}
+  .board .row{gap:6px 8px;padding:10px 12px;flex-wrap:wrap}
+  .board .row > .key + .grow{flex:1 0 calc(100% - 60px)}
+  .board .row > .key ~ .chip:nth-child(3){margin-left:calc(3.4em * 12 / 13.5 + 8px)}
+  .board .row > .key ~ .time{margin-left:auto}
+  .board .title{white-space:normal}
+  header{padding:8px 12px;gap:6px} header .spacer{display:none} header h1{flex:1;margin:0}
+  header nav + #runs ~ button{order:1;flex:1 0 auto}
+  #runs{order:2;flex:1 0 100%;width:100%}
+  #runbar{order:3;margin:0 -12px -8px;padding:6px 12px;overflow-x:auto}
+  #runbar button{flex:none} #stats{display:none} #runbar .chip{margin-right:auto}
+  header button{padding:5px 8px}
+  body:not(.overview){display:block;overflow:auto}
+  body:not(.overview) #canvas{height:48vh;min-height:280px}
+  aside{border-left:0;border-top:1px solid var(--line);overflow:visible}
+  #legend{display:none}
+  footer,footer:not(.busy){height:auto;grid-template-columns:minmax(0,1fr);grid-template-rows:none}
+  #queues{grid-template-columns:minmax(0,1fr);border-right:0;border-bottom:1px solid var(--line)}
+  #queues section+section{border-left:0;border-top:1px solid var(--line)}
+  #running,#pending,#events{max-height:220px}
+}
+#provider-list .provider {display:grid;grid-template-columns:minmax(0,1fr);align-items:center;gap:10px;padding:16px 0;border-top:1px solid var(--line)}
 #provider-list .provider > div {overflow-wrap:anywhere}
 #provider-list .endpoint {grid-column:1/-1}
 #provider-list input {width:100%}
@@ -257,7 +310,7 @@ dialog label[hidden] {display:none}
 #provider-list .hint {margin-top:4px}
 .comms {display:flex;align-items:center;gap:16px;padding:12px;background:linear-gradient(120deg,#242133,#101820 65%,#142830);
   color:#e5ecee;border:1px solid #384752;box-shadow:inset 0 1px #596071,inset 0 -2px #060f15;border-radius:10px}
-.comms-screen {position:relative;flex:0 0 39%;max-width:158px;aspect-ratio:1;border:5px ridge #50606a;background:#05080d;
+.comms-screen {position:relative;flex:0 0 39%;max-width:104px;aspect-ratio:1;border:5px ridge #50606a;background:#05080d;
   box-shadow:0 0 0 2px #060b12,0 0 0 3px #53606a;border-radius:6px;overflow:hidden}
 .comms-screen img {display:block;width:100%;height:100%;object-fit:cover}
 .comms-screen:after {content:"";position:absolute;inset:0;background:repeating-linear-gradient(transparent 0 2px,#04122245 2px 3px);box-shadow:inset 0 0 14px #050713}
@@ -269,15 +322,14 @@ dialog label[hidden] {display:none}
 #comms-signal {display:flex;gap:3px;margin-top:13px;height:7px}
 #comms-signal i {width:12px;border:1px solid #527078;background:#284147;transform:skewX(-18deg)}
 #comms-signal i.busy {background:#69efd3;border-color:#9efeed;box-shadow:0 0 4px #5bdbce70}
-@media(max-width:800px){.comms-screen{max-width:92px}.comms{margin-bottom:6px}}
+.comms {margin-top:20px}
+@media(max-width:800px){.comms-screen{max-width:92px}}
 .limit-fields {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;grid-column:1/-1}
 .limit-fields label {margin:0;font-size:12px;color:var(--muted)}
 .limit-fields input {display:block;margin-top:4px}
-#workstreams,#provider-stats {max-height:320px;overflow:auto}
 #compute-limit {width:96px;margin-left:12px}
 #work-items:empty {display:none}
-#frontier-panel h2 {flex-wrap:wrap}
-.frontier-actions {display:flex;gap:8px;font-size:14px;font-weight:400}
+.frontier-actions {display:flex;gap:8px;font-size:13px;font-weight:400;margin-left:auto}
 #workboard.full .board {display:none}
 #frontier-page {max-width:1600px;margin:auto}
 .frontier-tools {display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:16px}
@@ -287,13 +339,14 @@ dialog label[hidden] {display:none}
   border:1px solid var(--line);font-variant-numeric:tabular-nums}
 #frontier-page th {position:sticky;top:0;background:var(--sunken);font-size:12px;color:var(--muted);text-align:left}
 #frontier-table {table-layout:fixed}
-#frontier-page :is(th,td) {padding:6px;vertical-align:middle;overflow-wrap:anywhere}
+#frontier-page :is(th,td) {padding:9px 8px;vertical-align:middle;overflow-wrap:anywhere}
 #frontier-page td {border-top:1px solid var(--line);font-size:13px}
-#frontier-page tr:hover {background:var(--accent-bg)}
+#frontier-page tbody tr:hover {background:var(--sunken)}
 #frontier-table th:nth-child(2), #frontier-table th:nth-child(3) {width:14%}
-#frontier-table th:last-child {width:72px}
+#frontier-table th:last-child {width:84px}
+#frontier-page .frontier-name .mono {flex:none}
 #frontier-page .number {width:58px;text-align:center;padding-inline:2px;white-space:nowrap}
-#frontier-page .frontier-name {display:flex;align-items:center;gap:4px}
+#frontier-page .frontier-name {display:flex;align-items:center;gap:8px}
 #frontier-page .frontier-name .chip {flex:none}
 .scope-toggle {flex:none;padding:0;border:0;background:none;color:var(--muted);font-size:18px;width:28px;height:28px}
 .scope-toggle:hover {background:var(--accent-bg);color:var(--accent)}
@@ -301,8 +354,9 @@ dialog label[hidden] {display:none}
 #frontier-page .summary-cell {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #frontier-page .scope-row td {padding:12px 16px;background:var(--sunken);white-space:pre-wrap}
 #frontier-page .scope-row[hidden] {display:none}
-#frontier-page .link {font-weight:600;overflow-wrap:anywhere}
-#frontier-page .muted {font-size:13px;margin-top:4px}
+#frontier-page .link {font-weight:550;overflow-wrap:anywhere;color:var(--ink)}
+#frontier-page .link:hover {color:var(--accent);text-decoration:underline}
+#frontier-page div.muted {font-size:13px;margin-top:4px}
 #frontier-page .chip {margin-right:6px}
 #frontier-empty {padding:24px;text-align:center}
 @media(max-width:960px){
@@ -324,21 +378,24 @@ dialog label[hidden] {display:none}
 <body>
 <header>
   <h1>Overmind</h1>
-  <select id="runs" aria-label="Dashboard view or run"></select>
-  <span id="runchip" class="chip"></span>
-  <span id="stats"></span>
+  <nav aria-label="Views"><button id="nav-overview">Overview</button><button id="nav-frontiers">Frontiers</button></nav>
+  <select id="runs" aria-label="Open a run"></select>
   <span class="spacer"></span>
-  <button id="b-settings">Settings</button>
-  <button id="b-catalog">Catalogs</button>
-  <button id="b-start" class="primary">Start</button>
-  <button id="b-pause" title="Finish tasks in flight, start no new ones">Pause</button>
-  <button id="b-stop" class="danger" title="Stop now and abandon tasks in flight">Stop</button>
-  <button id="b-report">Write-up</button>
-  <button id="b-neon">Neon review</button>
-  <button id="b-delete" class="danger" title="Delete this run and retain shared research">Delete</button>
-  <button class="primary" id="b-add-work">Add work</button>
+  <button id="b-catalog" class="quiet">Catalogs</button>
+  <button id="b-settings" class="quiet">Settings</button>
   <button id="b-new">New run</button>
-  <form id="f-out" method="post" action="/logout" hidden><button>Sign out</button></form>
+  <button class="primary" id="b-add-work">Add work</button>
+  <form id="f-out" method="post" action="/logout" hidden><button class="quiet">Sign out</button></form>
+  <div id="runbar">
+    <span id="runchip" class="chip"></span>
+    <span id="stats"></span>
+    <button id="b-start" class="primary">Start</button>
+    <button id="b-pause" title="Finish tasks in flight, start no new ones">Pause</button>
+    <button id="b-stop" class="danger" title="Stop now and abandon tasks in flight">Stop</button>
+    <button id="b-report">Write-up</button>
+    <button id="b-audit">Request audit</button>
+    <button id="b-delete" class="danger" title="Delete this run and retain shared research">Delete</button>
+  </div>
 </header>
 
 <main id="workboard">
@@ -346,7 +403,6 @@ dialog label[hidden] {display:none}
   <section id="frontier-page" hidden>
     <div class="frontier-tools">
       <h2>Research frontiers <span class="chip" id="frontier-total"></span></h2>
-      <button id="frontier-back">Work overview</button>
       <button class="primary" id="frontier-create">New frontier</button>
     </div>
     <div class="frontier-tools">
@@ -371,7 +427,7 @@ dialog label[hidden] {display:none}
   <div class="board">
     <section>
       <div id="frontier-panel" hidden>
-        <h2>Research frontiers <span class="frontier-actions"><button id="frontier-full">Full view</button>
+        <h2>Research frontiers <span class="frontier-actions"><button id="frontier-full">View all</button>
           <button id="new-frontier">New frontier</button></span></h2>
         <div class="box" id="frontiers"></div>
       </div>
@@ -384,7 +440,6 @@ dialog label[hidden] {display:none}
     </section>
     <section><h2>Providers</h2><div class="box" id="provider-stats"></div>
       <h2>Compute <span class="chip" id="worker-total"></span></h2>
-      <div class="subtitle">Simultaneous tool and compute operations</div>
       <div class="box" id="pool"></div>
       <div class="comms">
         <div class="comms-screen"><img src="/overmind.webp" alt="The Overmind" width="158" height="158"></div>
@@ -405,11 +460,10 @@ dialog label[hidden] {display:none}
     <p class="hint">All tags includes untagged items. With Selected tags, agents see any matching item and untagged items they created. This applies to shared work, research, frontiers and notifications.</p>
     <div id="model-list"></div>
   </section>
-  <h3>Provider routing and limits</h3>
+  <h3>Provider limits</h3>
   <p class="hint">Requests and reported tokens use a rolling 60-second window. Set tokens/min to 0 to disable that threshold. In-flight limits apply across models on the same provider.</p>
-  <p class="hint">System uses the server’s network settings. Direct skips environment proxies. Proxy requires the specified HTTP or HTTPS proxy and won’t fall back to a direct connection.</p>
   <div id="provider-list"></div>
-  <div class="hint">Changes apply to the next model request, including retries. Active streams keep their current connection. External CLI tools and sandbox networking are separate.</div>
+  <div class="hint">Changes apply to the next model request. Token counts are the ones workers report. Proxies and credentials are set on each worker.</div>
   <div class="err" role="alert"></div>
   <div class="buttons"><button value="cancel" formnovalidate>Cancel</button><button class="primary" value="ok">Save settings</button></div>
 </form></dialog>
@@ -480,7 +534,10 @@ dialog label[hidden] {display:none}
   <label for="n-difficulty">Difficulty guess, 1–10</label>
   <input id="n-difficulty" type="number" min="1" max="10" value="6">
   <div style="margin-top:10px">
-    <label class="inline"><input type="checkbox" id="n-plan"> Skip direct attempts on the root; decompose at once</label>
+    <label class="inline"><input type="checkbox" id="n-plan"> Ask a planner to split the goal before any direct attempt</label>
+    <label class="inline"><input type="checkbox" id="n-critic" checked> Send every failure to a critic, who may reformulate a strategy up to</label>
+    <input id="n-reformulations" type="number" min="0" max="100" value="3" style="width:5em" aria-label="Reformulations per strategy" required> times
+    <label class="inline"><input type="checkbox" id="n-persistent"> Never give up: keep planning, exploring and trying until settled or stopped</label>
     <label class="inline"><input type="checkbox" id="n-fresh"> Work everything out again; settle nothing from the library of earlier runs</label>
     <label class="inline"><input type="checkbox" id="n-start" checked> Start working immediately</label>
   </div>
@@ -490,9 +547,9 @@ dialog label[hidden] {display:none}
 
 <dialog id="d-start"><form method="dialog">
   <h2>Start working</h2>
-  <p class="muted">Workers run until the root is settled or this budget is spent. Each task is one model working in its own jail.</p>
-  <label for="s-jobs">Maximum tasks</label><input id="s-jobs" type="number" min="1">
-  <label for="s-minutes">Maximum minutes</label><input id="s-minutes" type="number" min="1">
+  <p class="muted">Workers run until the root is settled or this budget is spent. Agents claim the tasks, and each result is checked by a different agent.</p>
+  <label for="s-jobs">Maximum tasks <span class="hint">(0 = no limit)</span></label><input id="s-jobs" type="number" min="0" required>
+  <label for="s-minutes">Maximum minutes <span class="hint">(0 = no limit)</span></label><input id="s-minutes" type="number" min="0" required>
   <div class="err"></div>
   <div class="buttons"><button value="cancel" formnovalidate>Cancel</button><button class="primary" value="ok">Start</button></div>
 </form></dialog>
@@ -511,6 +568,7 @@ dialog label[hidden] {display:none}
   <input id="g-difficulty" type="number" min="1" max="10">
   <label>Team for this goal <span class="hint">(applies to this goal and to subgoals created from now on)</span></label>
   <div id="g-team" class="team"></div>
+  <label class="inline" style="margin-top:10px"><input type="checkbox" id="g-persistent"> Never give up on this goal (subgoals created from now on inherit this)</label>
   <div class="err"></div>
   <div class="buttons"><button value="cancel" formnovalidate>Cancel</button><button class="primary" value="ok">Save</button></div>
 </form></dialog>
@@ -564,7 +622,6 @@ dialog label[hidden] {display:none}
 const NATIVE = "__TOKEN__" === "native" || "__TOKEN__" === "native-session";
 let TOKEN = "__TOKEN__";
 if (NATIVE) {
-  document.getElementById("b-neon").hidden = true;
   document.getElementById("model-access").hidden = false;
   document.querySelectorAll(".visibility-tags").forEach(node=>node.hidden=false);
   if (TOKEN === "native") {
@@ -632,7 +689,7 @@ function phaseText(a) {
   if (L.phase === "planning") return ["planning", "Antigravity"];
   if (L.phase === "lean") return ["checking", "Lean kernel check of the submitted proof"];
   if (L.phase === "finishing") return ["finishing", "saving the workspace"];
-  return ["starting", "preparing the jail"];
+  return ["working", "claimed by the agent"];
 }
 function sparkline(rates) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"), W = 64, H = 16, n = 32, max = Math.max(20, ...rates);
@@ -685,15 +742,17 @@ function sampleRates(snap) {
 }
 
 /* ---------- state of a node, as shown ---------- */
-const KIND = { prove: "proving", plan: "orchestrating", explore: "exploring", verify: "under review", glue: "glue under review" };
+const KIND = { prove: "proving", plan: "orchestrating", explore: "exploring", verify: "under review", glue: "glue under review", critique: "being critiqued" };
 function busyOn(id) { return (S.snap.running || []).filter((a) => a.node === id); }
 function goalState(g) {
   const busy = busyOn(g.id);
   if (g.status === "proved" && S.snap.run.requirement === "empirical") return { cls: "proved", label: "✓ Accepted · empirical" };
   if (g.status === "proved") return { cls: "proved", label: "✓ Settled · " + (g.trust === "formal" ? "Lean-checked" : "model-reviewed") };
-  if (g.status === "refuted") return { cls: "refuted", label: "✗ Shown false or impossible" };
+  if (g.status === "refuted" && g.critique && !busy.length) return { cls: "review", label: "◇ Refuted · awaiting critic" };
+  if (g.status === "refuted" && !g.critique) return { cls: "refuted", label: "✗ Shown false or impossible" };
   if (g.status === "dead") return { cls: "dead", label: "— Abandoned" };
   if (busy.length) return { cls: "working", label: "● " + KIND[busy[0].kind] + " · " + [...new Set(busy.map((a) => a.model))].join(", ") };
+  if (g.critique) return { cls: "review", label: "◇ Failed · awaiting critic" };
   if (g.candidate) return { cls: "review", label: "◇ " + (g.candidate.kind === "proof" ? "Result" : "Counterexample") + " awaiting review" };
   return { cls: "open", label: "○ Open" + (g.pn != null && g.pn < 1e9 ? " · work " + g.pn : "") };
 }
@@ -701,7 +760,8 @@ function stratState(s) {
   const busy = busyOn(s.id);
   if (s.status === "proved") return { cls: "proved", label: "✓ Complete" };
   if (s.status === "dead") return { cls: "dead", label: "— Dead" };
-  if (busy.length) return { cls: "working", label: "● glue under review" };
+  if (busy.length) return { cls: "working", label: "● " + KIND[busy[0].kind] };
+  if (s.critique) return { cls: "review", label: "◇ glue rejected · awaiting critic" };
   if (s.glue_status === "pending") return { cls: "review", label: "◇ glue unchecked" };
   return { cls: "open", label: "○ In progress" };
 }
@@ -882,15 +942,15 @@ function drawDetail() {
         x.attempt ? el("button.link", { text: "open the sub-agent's task", onclick: () => viewAttempt(x.attempt) }) : null)))));
     if (g.strategies.length) out.push(...section("Strategies", el("ul.plain", {}, g.strategies.map((sid) => {
       const x = snap.strategies.find((y) => y.id === sid), xs = stratState(x);
-      return el("li.row", {}, el("span.chip." + xs.cls, { text: xs.label }), el("span.grow", {}, link(sid, short(x.title, 70))), el("span.muted", { text: x.author }));
+      return el("li.row.mid", {}, el("span.chip." + xs.cls, { text: xs.label }), el("span.grow", {}, link(sid, short(x.title, 70))), el("span.muted", { text: x.author }));
     }))));
     if (g.notes.length) out.push(...section("Notes carried to future workers", el("ul.plain", {}, g.notes.map((n) =>
       el("li.note." + n.kind, {}, el("div.muted", { text: n.kind.replace("_", " ") + (n.model ? " · " + n.model : "") }),
         n.text.length > 320 ? fold(short(n.text, 110), n.text, false) : el("div.text", { text: n.text }))))));
     const L = snap.limits;
     out.push(...section("Budget and settings", el("dl.kv", {},
-      el("dt", { text: "Direct attempts" }), el("dd", { text: `${g.direct_attempts} of ${L.max_direct_attempts} used` }),
-      el("dt", { text: "Planning rounds" }), el("dd", { text: `${g.expansions} of ${L.max_expansions} used` + (g.depth >= L.max_depth ? " (at maximum depth: cannot be split)" : "") }),
+      el("dt", { text: "Direct attempts" }), el("dd", { text: g.persistent ? `${g.direct_attempts} used, no limit` : `${g.direct_attempts} of ${L.max_direct_attempts} used` }),
+      el("dt", { text: "Planning rounds" }), el("dd", { text: (g.persistent ? `${g.expansions} used, no limit` : `${g.expansions} of ${L.max_expansions} used`) + (g.depth >= L.max_depth ? " (at maximum depth: cannot be split)" : "") }),
       el("dt", { text: "Difficulty" }), el("dd", { text: g.difficulty + " of 10" }),
       el("dt", { text: "Team" }), el("dd", { text: teamText(teamOf(g)) }),
       el("dt", { text: "Id" }), el("dd.mono", { text: g.id }))));
@@ -909,10 +969,11 @@ function drawDetail() {
       el("div.muted", {}, "proposed by " + s.author + " for ", link(parent.id, "“" + short(parent.statement, 60) + "”")));
     if (s.why_dead) out.push(...section("Why it died", el("div.box", { text: s.why_dead })));
     out.push(el("div", { id: "live" }));
+    if (s.revision) out.push(el("p.muted", { text: `Reformulation ${s.revision} of ${snap.limits.max_reformulations}` }));
     if (s.outline) out.push(...section("Outline", el("p.text", { text: s.outline })));
     out.push(...section("Subgoals, all required", el("ul.plain", {}, s.subgoals.map((cid) => {
       const c = snap.goals.find((x) => x.id === cid), cs = goalState(c);
-      return el("li.row", {}, el("span.chip." + cs.cls, { text: cs.label.split(" · ")[0] }), el("span.grow", {}, link(cid, short(c.statement, 90))));
+      return el("li.row.mid", {}, el("span.chip." + cs.cls, { text: cs.label.split(" · ")[0] }), el("span.grow", {}, link(cid, short(c.statement, 90))));
     }))));
     out.push(...section("Glue: subgoals ⇒ goal", el("div.muted", { text: { pending: "not yet refereed", ok: "accepted by " + (s.referees || []).join(", "), rejected: "rejected" }[s.glue_status] }), el("div.box", { text: s.glue })));
   }
@@ -950,10 +1011,10 @@ function drawHeader() {
   $("stats").textContent = `${r.requirement} · ${r.jobs} tasks done` + (run.length ? ` · ${run.length} running` : "")
     + ` · ${tok(r.tokens.input + li)} in / ${tok(r.tokens.output + lo)} out tokens`;
   const settled = r.status === "proved" || r.status === "refuted";
-  $("b-start").disabled = live || settled;
+  $("b-start").hidden = live || settled;
   $("b-start").textContent = r.status === "new" ? "Start" : "Resume";
-  $("b-pause").disabled = !live; $("b-stop").disabled = !live;
-  $("b-report").disabled = $("b-neon").disabled = false;
+  $("b-pause").hidden = $("b-stop").hidden = !live;
+  $("b-report").disabled = $("b-audit").disabled = false;
   $("b-delete").disabled = live;
   $("b-delete").title = live ? "Stop the run before deleting it" : "Delete this run and retain shared research";
 }
@@ -978,8 +1039,8 @@ function drawLog(events) {
   if ($("pending").dataset.key !== key) {
     $("pending").dataset.key = key;
     $("pending").replaceChildren(...pending.map(a => el("button", {
-      title: a.title, onclick: () => select(a.node)
-    }, el("b", {text: a.kind + " · " + a.model}), el("span", {text: a.title}))));
+      title: a.title + "\n" + a.kind + " · " + a.model, onclick: () => select(a.node)
+    }, el("b", {text: a.kind}), el("span", {text: a.title}))));
   }
 }
 $("c-steps").onchange = () => { const on = $("c-steps").checked; document.querySelectorAll('#events [data-kind="step"]').forEach((n) => (n.hidden = !on)); };
@@ -989,32 +1050,42 @@ $("b-log").onclick = () => { const closed = $("log").classList.toggle("closed");
 async function loadRuns(pick) {
   const runs = await api("/runs"), sel = $("runs");
   const choices = runs.map(r => el("option", {value:r.id, text:short(r.statement, 65) + " · " + (r.driving ? "working" : r.requirement === "empirical" && r.status === "proved" ? "accepted" : r.status)}));
-  sel.replaceChildren(el("option", {value:"", text:"Work overview"}), el("option",{value:"frontiers",text:"Research frontiers"}), ...choices);
+  sel.replaceChildren(el("option", {value:"", text:choices.length ? "Open a run…" : "No runs yet"}), ...choices);
   const [hashRun, hashTask] = location.hash.slice(1).split("/");
   const want = pick || S.rid || hashRun;
   if (want === "frontiers") {
-    sel.value = want;
     if ($("frontier-page").hidden || S.rid) showWork(true);
   } else if (want && runs.some(r => r.id === want)) {
     sel.value = want;
     if (want !== S.rid) { S.openTask = hashTask; openRun(want); }
   } else if (S.rid || !document.body.classList.contains("overview")) showWork();
 }
+function markView(id) {
+  for (const name of ["nav-overview", "nav-frontiers"])
+    if (name === id) $(name).setAttribute("aria-current", "page"); else $(name).removeAttribute("aria-current");
+}
+$("nav-overview").onclick = () => showWork();
+$("nav-frontiers").onclick = () => showWork(true);
 function showWork(full = false) {
   S.rid = null; S.snap = null;
   history.replaceState(null, "", location.pathname + location.search + (full ? "#frontiers" : ""));
   document.body.classList.add("overview");
-  $("runs").value = full ? "frontiers" : "";
+  $("runs").value = "";
+  markView(full ? "nav-frontiers" : "nav-overview");
   $("frontier-page").hidden = !full;
   $("workboard").classList.toggle("full",full);
   $("workboard").scrollTop = 0;
   if (full) renderFrontierTable();
   refreshWork();
 }
-const metricText = values => Object.entries(values).map(([name,v]) => name+" "+v).join(" · ");
+// "value" is the implicit name of a frontier's only metric, so it is left out.
+const metricName = name => name==="value" ? "" : name+" ";
+const metricText = values => Object.entries(values).map(([name,v]) => metricName(name)+v).join(" · ");
+const objectiveText = b => Object.entries(b.metrics).map(([name,dir]) =>
+  (dir==="maximize"?"↑ ":"↓ ")+metricName(name)+(b.target?b.target[name]:dir)).join(" · ");
 const priorities = ["low","normal","high","critical"];
-const priorityChip = b => el("span.chip",{text:b.priority || "normal",title:"Frontier priority",
-  style:b.priority==="critical"?"color:var(--bad)":b.priority==="high"?"color:var(--accent)":null});
+const priorityChip = b => el("span.chip."+(b.priority || "normal"),{text:b.priority || "normal",title:"Frontier priority",
+  });
 const expandedFrontiers = new Set();
 let frontierData = [], frontierKey = "";
 function renderFrontierTable() {
@@ -1025,7 +1096,7 @@ function renderFrontierTable() {
     if (filter === "verified" && !b.counts.verified) return false;
     if (filter === "unverified" && b.counts.verified) return false;
     if (["pending","intents","limitations"].includes(filter) && !b[filter]) return false;
-    return [b.id,b.title,b.scope,...(b.tags||[]),metricText(b.metrics)].join(" ").toLowerCase().includes(query);
+    return [b.id,b.title,b.scope,...(b.tags||[]),...Object.keys(b.metrics),metricText(b.metrics)].join(" ").toLowerCase().includes(query);
   });
   rows.sort((a,b) => {
     if (order==="id" || order==="title") return a[order].localeCompare(b[order],undefined,{numeric:true});
@@ -1043,8 +1114,7 @@ function renderFrontierTable() {
     const best = b.leaders.verified;
     const more = b.counts.verified-best.length;
     const updated = new Date(b.updated*1000);
-    const objective = Object.entries(b.metrics).map(([name,dir]) =>
-      (dir==="maximize"?"↑ ":"↓ ")+name+(b.target?" "+b.target[name]:"")).join(" · ");
+    const objective = objectiveText(b);
     const leaders = best.map(e=>e.experiment+" · "+metricText(e.values)).join(" / ") || "None yet";
     const expanded = expandedFrontiers.has(b.id);
     const details = el("tr.scope-row",{id:"scope-"+b.id,hidden:!expanded},
@@ -1062,8 +1132,9 @@ function renderFrontierTable() {
       }
     });
     const row = el("tr",{},
-      el("td",{},el("div.frontier-name",{},toggle,el("span.chip",{text:"v"+b.version}),priorityChip(b),
-        el("button.link",{text:b.id+" · "+b.title, onclick:()=>openFrontier(b.id)}))),
+      el("td",{},el("div.frontier-name",{},toggle,el("span.mono.muted",{text:b.id,title:"Version "+b.version}),
+        el("button.link",{text:b.title, onclick:()=>openFrontier(b.id)}),
+        ["high","critical"].includes(b.priority) && priorityChip(b))),
       el("td.summary-cell",{"data-label":"Objective",title:objective,text:objective}),
       el("td.summary-cell",{"data-label":"Verified leaders",title:leaders,text:leaders+(more>0?" +"+more:"")}),
       el("td.number",{"data-label":"Awaiting review",text:b.pending}),
@@ -1078,21 +1149,20 @@ function renderFrontierTable() {
 }
 $("frontier-query").oninput = $("frontier-filter").onchange = $("frontier-order").onchange = renderFrontierTable;
 $("frontier-full").onclick = () => showWork(true);
-$("frontier-back").onclick = () => showWork();
 $("frontier-create").onclick = () => $("new-frontier").click();
 function renderFrontiers(boards) {
-  $("frontiers").replaceChildren(...boards.map(b => {
+  const shown = boards.slice(0, 6);
+  $("frontier-full").textContent = "View all "+boards.length;
+  $("frontiers").replaceChildren(...shown.map(b => {
     const best = b.leaders.verified;
-    const counts = b.pending+" awaiting review · "+b.intents+" planned · "+b.limitations+" limitations";
-    return el("div.row", {}, el("div.grow", {},
-      el("div", {style:"display:flex;align-items:baseline;gap:7px"},
-        el("span.chip",{text:"v"+b.version}),
-        ["high","critical"].includes(b.priority) && priorityChip(b),
-        el("button.link", {text:b.id+" · "+b.title, onclick:()=>openFrontier(b.id)})),
-      el("div", {text:best.length ? best.map(e=>e.experiment+" · "+metricText(e.values)).join(" / ")
-          + (b.counts.verified>best.length?" …":"") : "No verified result yet"})),
-      el("span.mono",{text:`[${b.pending} | ${b.intents} | ${b.limitations}]`,
-        role:"img", title:counts, "aria-label":counts, style:"white-space:nowrap"}));
+    const counts = [[b.pending,"to review","pending"],[b.intents,"planned","running"],[b.limitations,b.limitations===1?"limitation":"limitations",""]];
+    return el("div.row", {}, el("span.key",{text:b.id}), el("div.grow", {},
+      el("button.link.title", {text:b.title, title:b.title, onclick:()=>openFrontier(b.id)}),
+      el("div.subtitle", {}, best.length ? el("span",{},"Best ",el("b",{text:metricText(best[0].values)}),
+          " by "+best[0].experiment+(b.counts.verified>1?" +"+(b.counts.verified-1):"")) : el("span",{text:"No verified result"}),
+        b.target && el("span",{},"Target ",el("b",{text:metricText(b.target)})))),
+      ["high","critical"].includes(b.priority) && priorityChip(b),
+      ...counts.filter(([n])=>n).map(([n,text,cls])=>el("span.chip"+(cls?"."+cls:""),{text:n+" "+text})));
   }));
   if (!boards.length) $("frontiers").append(el("div.row",{text:"Define an objective to compare results across experiments."}));
 }
@@ -1124,58 +1194,74 @@ async function openFrontier(key) {
     await refreshWork();
     if ($("d-view").open) await openFrontier(key);
   }
-  const values = Object.keys(b.metrics).map(name=>[name,el("input",{placeholder:name,"aria-label":name})]);
+  const values = Object.keys(b.metrics).map(name=>[name,el("input",{inputmode:"decimal"})]);
   const point = () => Object.fromEntries(values.map(([k,input])=>[k,input.value]));
-  const experiment = el("input",{placeholder:"Experiment ID", "aria-label":"Experiment ID"});
+  const experiment = el("input",{placeholder:"e.g. T001"});
   const comparison = el("div", {role:"status"});
-  const kids = [el("h2",{text:key+" · "+b.title+" · v"+b.version}),
-    el("p",{text:b.scope}),el("p",{text:metricText(b.metrics)+(b.target?" · Target "+metricText(b.target):"")})];
-  const priority = el("select",{"aria-label":"Frontier priority"},priorities.map(text=>el("option",{text,selected:text===(b.priority||"normal")})));
-  kids.push(priority, action("Set priority",()=>update({op:"priority",priority:priority.value})));
+  const tierClass = {verified:".proved",candidate:".pending",rejected:".rejected"};
+  const tierChip = tier => el("span.chip"+(tierClass[tier]||""),{text:tier});
+  const fact = (name,value) => [el("dt",{text:name}),el("dd",{text:value})];
+  const kids = [el("h2",{text:key+" · "+b.title}), el("p.text",{style:"margin-top:0",text:b.scope}),
+    el("dl.kv.lead",{},fact("Objective",Object.entries(b.metrics).map(([k,dir])=>dir+" "+metricName(k)).join(" · ")),
+      b.target && fact("Target",metricText(b.target)),fact("Version",String(b.version)))];
+  const priority = el("select",{},priorities.map(text=>el("option",{text,selected:text===(b.priority||"normal")})));
+  const manage = el("div.formline",{},el("label.fix",{},"Priority",priority),
+    action("Set priority",()=>update({op:"priority",priority:priority.value})));
   if(NATIVE){
-    const tags=el("input",{"aria-label":"Frontier visibility tags",placeholder:"Comma-separated tags",value:(b.tags||[]).join(", ")});
-    kids.push(el("label",{},"Visibility tags",tags),action("Save tags",()=>update({op:"tags",tags:tagList(tags.value)})));
+    const tags=el("input",{placeholder:"Comma-separated tags",value:(b.tags||[]).join(", ")});
+    manage.append(el("label",{},"Visibility tags",tags),action("Save tags",()=>update({op:"tags",tags:tagList(tags.value)})));
   }
   const leading = new Set();
-  for (const [tier,entries] of Object.entries(b.leaders)) {
-    if (!entries.length && tier!=="verified") continue;
-    kids.push(el("h3",{text:tier.toUpperCase()+" · "+entries.length}));
-    for (const e of entries) {
-      leading.add(e.seq);
-      kids.push(el("div",{text:e.experiment+" · "+metricText(e.values)}));
-    }
+  const leaders = [];
+  for (const [tier,entries] of Object.entries(b.leaders)) for (const e of entries) {
+    leading.add(e.seq);
+    (tier==="verified" ? Array.prototype.unshift : Array.prototype.push).call(leaders,
+      el("div.row",{},tierChip(tier),el("b",{text:metricText(e.values)}),el("span.muted",{text:e.experiment})));
   }
-  kids.push(...values.map(([k,input])=>el("label",{},k,input)),
-    action("Compare with verified",async()=>{
-      const r=await api("/frontiers",{key,op:"compare",value:point()});
-      comparison.textContent=r.result+" at v"+r.version+(r.meets_target===null?"":r.meets_target?" · target met":" · target missed");
-    }), comparison, el("label",{},"Submit with the experiment’s current registered evidence",experiment),
-    action("Submit candidate",()=>update({op:"submit",value:point(),experiment:experiment.value.trim()})),
-    error, action("Refresh",()=>openFrontier(key)));
+  kids.push(el("h3",{text:"Leaders"}),el("div",{style:"display:grid;gap:6px"},
+    leaders.length ? leaders : el("span.muted",{text:"No results yet."})));
+  kids.push(el("h3",{text:"Compare or submit a result"}),
+    el("div.formline",{},values.map(([k,input])=>el("label",{},k==="value"?"Value":k,input)),el("label",{},"Experiment",experiment),
+      action("Compare with verified",async()=>{
+        const r=await api("/frontiers",{key,op:"compare",value:point()});
+        comparison.textContent=r.result+" at v"+r.version+(r.meets_target===null?"":r.meets_target?" · target met":" · target missed");
+      }),
+      action("Submit candidate",()=>update({op:"submit",value:point(),experiment:experiment.value.trim()}))),
+    el("div.hint",{text:"Submitting pins the experiment’s current registered evidence. Comparing needs only a value."}),
+    comparison, error, el("h3",{text:"Manage"}), manage);
+  const history = el("div.entries");
   for (const e of [...b.intents,...b.limitations,...b.entries.slice().reverse()]) {
-    const row=el("div",{},el("h3",{text:"#"+e.seq+" · "+e.experiment+" · "+(e.tier||e.frontier)
-      +(leading.has(e.seq)?" · leader":"")}),el("p",{text:e.values?metricText(e.values):""}),
-      el("p",{text:e.review?.reason || e.reason || ""}));
+    const reasonText = e.review?.reason || e.reason;
+    const row=el("div",{},el("div.row",{},tierChip(e.tier||({intent:"planned"}[e.frontier]||e.frontier)),
+      e.values && el("b",{text:metricText(e.values)}),el("span.grow",{text:e.experiment+(leading.has(e.seq)?" · leader":"")}),
+      el("span.muted.mono",{text:"#"+e.seq})),reasonText && el("p.text",{text:reasonText}));
+    const tools = el("div.formline");
+    let evidence;
     if (e.evidence) {
-      const evidence=el("pre",{hidden:true});
-      row.append(action("Evidence · "+e.evidence.sha256.slice(0,12),async()=>{
+      evidence=el("pre",{hidden:true});
+      tools.append(action("Evidence",async()=>{
+        if (!evidence.hidden) { evidence.hidden=true; return; }
         evidence.textContent=JSON.stringify(e.evidence,null,2)+"\n"+(await api("/research/"+e.evidence.sha256)).text;
         evidence.hidden=false;
-      }),evidence);
+      }));
     }
     if (e.tier && e.tier!=="rejected") {
       const reason=el("input",{placeholder:"Review rationale", "aria-label":"Review rationale"});
       const review=decision=>update({op:"review",submission:e.seq,decision,reason:reason.value});
-      row.append(reason);
+      tools.append(reason);
       if (e.tier==="candidate") {
         if (e.actor==="operator" || e.actor==="dashboard")
-          row.append(el("span.muted",{text:"Operator submissions need an independent reviewer."}));
-        else row.append(action("Verify",()=>review("verified")));
+          tools.append(el("span.muted",{text:"Operator submissions need an independent reviewer."}));
+        else tools.append(action("Verify",()=>review("verified")));
       }
-      row.append(action(e.tier==="verified"?"Retract":"Reject",()=>review("rejected")));
+      tools.append(action(e.tier==="verified"?"Retract":"Reject",()=>review("rejected")));
     }
-    kids.push(row);
+    if (tools.children.length) row.append(tools);
+    if (evidence) row.append(evidence);
+    history.append(row);
   }
+  kids.push(el("div.row.mid",{style:"margin-top:16px"},el("h3.grow",{style:"margin:0",text:"History · "+history.children.length}),
+    action("Refresh",()=>openFrontier(key))),el("div",{style:"height:8px"}),history);
   show(kids);
 }
 
@@ -1312,28 +1398,33 @@ async function refreshWork() {
       if (!$("frontier-page").hidden) renderFrontierTable();
       frontierKey = nextFrontiers;
     }
-    const link = (rid,text) => !rid ? el("strong",{text}) : el("button.link", {text,onclick:()=>loadRuns(rid)});
+    const link = (rid,text) => !rid ? el("strong.title",{text,title:text}) : el("button.link.title", {text,title:text,onclick:()=>loadRuns(rid)});
     const active = Object.values(d.workers);
+    const meter = (on,total) => total<=16 && el("div.meter",{"aria-hidden":"true"},Array.from({length:total},(_,i)=>el(i<on?"i.on":"i")));
     $("provider-stats").replaceChildren(...Object.entries(d.providers).map(([name,p]) =>
       el("div.row",{}, el("div.grow",{},el("strong",{text:name}),
-        el("div.subtitle",{text:p.used+" / "+p.rpm+" req/min · "+p.tokens.toLocaleString()+(p.tpm?" / "+p.tpm.toLocaleString():"")+" tokens/min"}),
-        el("div.subtitle",{text:p.waiting+" waiting"})), el("span.chip",{text:p.active+" / "+p.inflight+" in flight"}))));
+        el("div.subtitle",{},el("span",{text:p.used+" / "+p.rpm+" req/min"}),
+          (p.tokens || p.tpm) ? el("span",{text:p.tokens.toLocaleString()+(p.tpm?" / "+p.tpm.toLocaleString():"")+" tokens/min"}) : null,
+          p.waiting ? el("span.chip.pending",{text:p.waiting+" waiting"}) : null),
+        meter(p.active,p.inflight)), el("span.time",{text:p.active+" / "+p.inflight,title:"Requests in flight"}))));
+    const phaseClass = {inference:".working",compute:".proved",waiting_provider:".pending",waiting_compute:".pending"};
     const phases = {inference:"Inferring",compute:"Computing",waiting_provider:"Waiting for provider",waiting_compute:"Waiting for compute",ready:"Ready"};
-    $("stream-count").textContent = d.streams.length+" open";
+    $("stream-count").textContent = d.streams.length;
     $("workstreams").replaceChildren(...(d.streams.length ? d.streams.map(w=>
-      el("div.row",{},el("div.grow",{},link(w.run,short(w.title,90)),
-         el("div.subtitle",{text:w.stream+" · "+w.model+" · "+w.kind})),
-         el("span.chip",{text:phases[w.phase] || w.phase}))) : [el("div.row.muted",{text:"No open workstreams."})]));
+      el("div.row",{},el("span.key",{text:w.request || ""}),
+         el("div.grow",{},w.run || !w.request ? link(w.run,w.title) : el("button.link.title",{text:w.title,title:w.title,onclick:()=>openWork(w.request)}),
+         el("div.subtitle",{},el("span",{text:w.model}),w.kind!=="research" && el("span",{text:w.kind}))),
+         el("span.chip"+(phaseClass[w.phase]||""),{text:phases[w.phase] || w.phase}),
+         w.started ? el("span.time",{"data-tick":w.started}) : el("span.time"))) : [el("div.row.muted",{text:"No open workstreams."})]));
     const byRequest = new Map(d.streams.map(w=>[w.request,w]));
-    $("worker-total").textContent = active.length + " / " + d.capacity + " active";
-    $("pool").replaceChildren(...Array.from({length:d.capacity}, (_,i)=>{
-      const w = d.workers[i+1];
-      return el("div.row",{}, el("span.mono",{text:"C" + String(i+1).padStart(2,"0")}),
-        w ? el("div.grow",{}, el("b",{text:w.model + " · " + w.kind}),
-          el("div.subtitle",{},link(w.run,(w.request ? w.request + " · " : "") + short(w.title,70)))) : el("span.muted",{text:"Idle"}),
-        w && el("span.mono",{"data-tick":w.started}));
-    }));
-    const pending = d.items.filter(x=>x.status!=="satisfied"), completed = d.items.filter(x=>x.status==="satisfied");
+    $("worker-total").textContent = active.length + " / " + d.capacity;
+    const idle = d.capacity - active.length;
+    $("pool").replaceChildren(...Object.entries(d.workers).map(([slot,w]) =>
+      el("div.row",{}, el("span.key",{text:"C" + slot.padStart(2,"0")}),
+        el("div.grow",{}, link(w.run,w.title), el("div.subtitle",{},w.request && el("span.mono",{text:w.request}),el("span",{text:w.model}))),
+        el("span.time",{"data-tick":w.started}))),
+      idle > 0 && el("div.row.muted",{text:idle + (idle===1 ? " slot" : " slots") + " idle"}));
+    const pending = d.items.filter(x=>x.status!=="satisfied" && !byRequest.has(x.id)), completed = d.items.filter(x=>x.status==="satisfied");
     const waiting = pending.filter(x=>x.status==="queued").length;
     $("transmission").textContent = active.length===d.capacity ? "Every mind is occupied. Excellent."
       : d.streams.length ? "The swarm is thinking."
@@ -1343,19 +1434,14 @@ async function refreshWork() {
     $("queue-total").textContent = pending.filter(x=>x.status==="queued").length + " queued";
     $("queue-note").textContent = d.automatic ? "Eligible requests start workstreams automatically." : "Automatic dispatch is off.";
     const row = x => {
-      const running = byRequest.get(x.id);
-      const tags = (x.tags || []).map(t => el("span.chip.tag", {text: t}));
-      const meta = [
-        x.priority + " priority",
-        x.owner ? x.owner : null,
-        x.demand ? "requested by " + x.demand : null,
-      ].filter(Boolean).join(" · ");
-      return el("div.row",{}, el("button.link.mono",{text:x.id, onclick:()=>openWork(x)}),
-        el("div.grow",{},x.run ? link(x.run,short(x.title,180)) : el("button.link",{text:short(x.title,180), onclick:()=>openWork(x)}),
-          el("div.subtitle",{}, el("span",{text:meta}), ...tags)),
-        el("span.chip" + (running ? ".working" : x.status==="failed" ? ".refuted" : ""),{text:running ? phases[running.phase] : x.status}));
+      const meta = [x.owner, x.demand ? "requested by " + x.demand : null].filter(Boolean).join(" · ");
+      return el("div.row",{}, el("button.link.key",{text:x.id, onclick:()=>openWork(x)}),
+        el("div.grow",{},x.run ? link(x.run,x.title) : el("button.link.title",{text:x.title,title:x.title,onclick:()=>openWork(x)}),
+          !!(meta || (x.tags || []).length) && el("div.subtitle",{}, meta && el("span",{text:meta}), (x.tags || []).map(t => el("span.chip.tag", {text: t})))),
+        ["high","critical"].includes(x.priority) && priorityChip(x),
+        el("span.chip" + ({satisfied:".proved",failed:".refuted",waiting:".pending"}[x.status] || ""),{text:x.status}));
     };
-    $("work-items").replaceChildren(...(pending.length ? pending.map(row) : [el("div.row.muted",{text:"No outstanding requests."})]));
+    $("work-items").replaceChildren(...(pending.length ? pending.map(row) : [el("div.row.muted",{text:"Nothing is waiting."})]));
     $("completed-count").textContent = "Completed · " + completed.length;
     $("completed-work").replaceChildren(...completed.map(row));
     boardKey = key;
@@ -1381,21 +1467,8 @@ $("b-settings").onclick = async () => {
   $("model-list").replaceChildren(...policies.map(p=>p.row));
   $("compute-limit").value = limits.compute;
   const rows = routes.map(r => {
-    const name = ({openai:"OpenAI",anthropic:"Anthropic",glm:"GLM"})[r.provider] || r.provider;
-    const mode = el("select", {"aria-label":name+" route"}, ["system","direct","proxy"].map(v =>
-      el("option", {value:v,selected:v===r.mode,text:v[0].toUpperCase()+v.slice(1)})));
-    const url = el("input", {type:"password", autocomplete:"new-password", spellcheck:"false",
-      "aria-label":name+" proxy URL", placeholder:r.endpoint ? "Leave blank to keep the saved proxy" : "http://host:port or https://host:port"});
-    const field = el("div.endpoint", {}, url, el("div.hint", {text:
-      (r.endpoint ? "Saved: "+r.endpoint+(r.authenticated ? " (authenticated)" : "")+". " : "")+
-      "Optional credentials use user:password@host. Selecting Direct or System removes the saved proxy."}));
-    mode.onchange = () => {
-      field.hidden = mode.value!=="proxy";
-      url.required = !field.hidden && !r.endpoint;
-    };
-    mode.onchange();
-    const row = el("div.provider",{},el("div",{},el("strong",{text:name}),
-      el("div.hint",{text:r.models.join(", ")})), mode, field);
+    const name = ({openai:"OpenAI",anthropic:"Anthropic",glm:"GLM",gemini:"Gemini",codex:"Codex"})[r.provider] || r.provider;
+    const row = el("div.provider",{},el("strong",{text:name}));
     const inputs = {};
     const fields = [["rpm","Requests/min",1,1000000],["inflight","In flight",1,1024],["tpm","Tokens/min",0,1e10]];
     row.append(el("div.limit-fields",{}, fields.map(([key,label,min,max])=>{
@@ -1403,10 +1476,10 @@ $("b-settings").onclick = async () => {
       inputs[key] = input;
       return el("label",{},label,input);
     })));
-    return {r,mode,url,row,inputs};
+    return {r,row,inputs};
   });
   $("provider-list").replaceChildren(...rows.map(x=>x.row));
-  if (!rows.length) $("provider-list").textContent = "No HTTP providers configured.";
+  if (!rows.length) $("provider-list").textContent = "No providers configured. Add one with overmind limits --provider NAME.";
   ask("d-settings", async()=>{
     const modelUpdates=Object.create(null);
     for(const {m,mode,tags} of policies){
@@ -1415,16 +1488,10 @@ $("b-settings").onclick = async () => {
       if (JSON.stringify(value)!==JSON.stringify(m.tags)) modelUpdates[m.model]=value;
     }
     if(Object.keys(modelUpdates).length) await api("/settings/models",{updates:modelUpdates});
-    const updates = Object.create(null);
-    for (const {r,mode,url} of rows) {
-      if (mode.value!==r.mode || (mode.value==="proxy" && url.value))
-        updates[r.provider] = {mode:mode.value, url:mode.value==="proxy" ? url.value : ""};
-    }
     const next = {compute:+$("compute-limit").value,providers:{...limits.providers}};
     for (const {r,inputs} of rows) {
       next.providers[r.provider] = Object.fromEntries(Object.entries(inputs).map(([key,input])=>[key,+input.value]));
     }
-    if (Object.keys(updates).length) await api("/settings/providers",{updates});
     if (JSON.stringify(next)!==JSON.stringify(limits)) await api("/settings/limits",next);
     refreshWork();
   });
@@ -1439,6 +1506,7 @@ $("b-add-work").onclick = () => ask("d-work",async()=>{
 setInterval(()=>{ if (!S.rid && !document.hidden) { refreshWork(); if(Date.now()-lastRuns>15000){lastRuns=Date.now();loadRuns().catch(()=>{});} } },2500);
 function openRun(rid) {
   document.body.classList.remove("overview");
+  markView();
   S.rid = rid; S.snap = null; S.sel = null; S.seq = 0; S.treeKey = ""; S.detailKey = ""; S.fitted = false; S.attempts = null;
   S.rates = {}; S.last = {}; reconcile($("running"), []); $("queues").hidden = true; $("runcount").textContent = "";
   location.hash = rid;
@@ -1475,7 +1543,7 @@ setInterval(() => { if ((S.snap && S.snap.running.length) || Date.now() - (S.pol
 document.addEventListener("visibilitychange", poll);
 $("runs").onchange = () => {
   const value = $("runs").value;
-  if (!value || value==="frontiers") showWork(value==="frontiers");
+  if (!value) showWork();
   else openRun(value);
 };
 
@@ -1488,25 +1556,23 @@ function effortSelect(m, value) {
 function teamWidget(box, models, init) {
   init = init || {};
   const byName = Object.fromEntries(models.map((m) => [m.name, m]));
-  const orch = el("select", { "aria-label": "Orchestrator model" }, el("option", { value: "", text: "configured default" }),
+  const orch = el("select", { "aria-label": "Orchestrator model" }, el("option", { value: "", text: "any agent" }),
     models.map((m) => el("option", { value: m.name, text: `${m.name} (${m.model})`, selected: m.name === (init.orchestrator || {}).model })));
   const orchEffort = el("span");
-  const notice = el("div.hint", {text: "Neon sends the goal and planning notes to Google via Antigravity. Workers still use the models selected below."});
   const paint = () => {
-    notice.hidden = !byName[orch.value]?.planner_only;
     orchEffort.replaceChildren(effortSelect(byName[orch.value], (init.orchestrator || {}).effort));
   };
   orch.onchange = paint; paint();
   const picked = Object.fromEntries((init.subagents || []).map((x) => [x.model, x]));
-  const subs = models.filter(m => !m.planner_only).map((m) => {
+  const subs = models.map((m) => {
     const box2 = el("input", { type: "checkbox", value: m.name, checked: m.name in picked });
     const eff = el("span", { hidden: !(m.name in picked) }, effortSelect(m, (picked[m.name] || {}).effort));
     box2.onchange = () => (eff.hidden = !box2.checked);
     return el("span.sub", {}, el("label.inline", { style: "margin:0" }, box2, m.name), eff);
   });
-  box.replaceChildren(el("div.line", {}, el("span.who", { text: "Orchestrator" }), orch, orchEffort), notice,
+  box.replaceChildren(el("div.line", {}, el("span.who", { text: "Orchestrator" }), orch, orchEffort),
     el("div.line", {}, el("span.who", { text: "Sub-agents" }), subs),
-    el("div.hint", { text: "Empty rows keep their defaults. Pick different models for the two rows so that plans and proofs are checked by a different mind." }));
+    el("div.hint", { text: "Empty rows allow any agent. Pick different models for the two rows so that plans and proofs are checked by a different mind." }));
   box._read = () => {
     const team = {};
     if (orch.value) team.orchestrator = { model: orch.value, effort: (orchEffort.querySelector("select") || {}).value || null };
@@ -1568,7 +1634,7 @@ $("b-new").onclick = async () => {
     if (file && file.size > 500000) throw new Error("The snapshot exceeds 500 KB.");
     const evidence = file ? new TextDecoder("utf-8", {fatal:true}).decode(await file.arrayBuffer()) : "";
     const r = await api("/runs", { ...visibilityFields("run"), requirement, evidence, parallelism: +$("n-parallelism").value, statement: $("n-statement").value, context: $("n-context").value, formal: requirement === "exact" ? $("n-formal").value : "",
-      difficulty: +$("n-difficulty").value, plan_first: $("n-plan").checked, fresh: $("n-fresh").checked, team: $("n-team")._read() });
+      difficulty: +$("n-difficulty").value, plan_first: $("n-plan").checked, fresh: $("n-fresh").checked, persistent: $("n-persistent").checked, critic: $("n-critic").checked, max_reformulations: +$("n-reformulations").value, team: $("n-team")._read() });
     $("n-evidence").value = "";
     $("run-tags").value = "";
     if ($("n-start").checked) await api(`/runs/${r.run}/start`, {});
@@ -1594,8 +1660,9 @@ function askHint(g) {
 }
 function askSettings(g) {
   $("g-difficulty").value = g.difficulty;
+  $("g-persistent").checked = !!g.persistent;
   teamWidget($("g-team"), S.snap.models, teamOf(g));
-  ask("d-set", () => api(`/runs/${S.rid}/command`, { op: "set", goal: g.id, difficulty: +$("g-difficulty").value, team: $("g-team")._read() }).then(poll));
+  ask("d-set", () => api(`/runs/${S.rid}/command`, { op: "set", goal: g.id, difficulty: +$("g-difficulty").value, persistent: $("g-persistent").checked, team: $("g-team")._read() }).then(poll));
 }
 function subRow() {
   return el("div.sub", {}, el("textarea", { rows: 2, placeholder: "Full, self-contained statement of the lemma", "aria-label": "Subgoal statement" }),
@@ -1623,45 +1690,11 @@ function show(kids, copyText) {
   if (!$("d-view").open) $("d-view").showModal();
 }
 $("v-close").onclick = () => $("d-view").close();
-$("b-neon").onclick = () => {
-  const path = `/runs/${S.rid}/neon`;
-  const effort = el("select", {"aria-label": "Neon effort"}, ["low", "medium", "high", "xhigh"].map(
-    level => el("option", {value: level, text: "Gemini 4 Neon · " + level, selected: level === "medium"})));
-  const start = el("button.primary", {text: "Start review"});
-  const status = el("p.muted", {role: "status"});
-  const output = el("div.box", {style: "max-height:50vh", hidden: true});
-  const kids = [el("h2", {text: "Independent review"}), el("p", {
-    text: "Send the current write-up and goal context to Google via Antigravity. The verdict stays unchanged."}),
-    effort, " ", start, status, output];
-  show(kids);
-  const active = () => start.isConnected && $("d-view").open;
-  async function update(body) {
-    if (!active()) return;
-    start.disabled = effort.disabled = true;
-    try {
-      const r = await api(path, body);
-      if (!active()) return;
-      if (r.effort) effort.value = r.effort;
-      if (r.state === "running") {
-        output.hidden = true;
-        $("v-copy").hidden = true;
-        status.textContent = "Reviewing… You can close this window and return while the server is running.";
-        setTimeout(() => update(), 2000);
-        return;
-      }
-      status.textContent = r.state === "done" ? "Last review · " + r.effort + " effort · The run may have changed since review." :
-        r.state === "failed" ? r.text : "";
-      if (r.state === "done") {
-        output.hidden = false;
-        output.textContent = r.text;
-        start.textContent = "Review again";
-        show(kids, r.text);
-      }
-    } catch (e) { status.textContent = e.message; }
-    start.disabled = effort.disabled = false;
-  }
-  start.onclick = () => update({effort: effort.value});
-  update();
+$("b-audit").onclick = async () => {
+  if (!confirm("Queue an audit of the current report? Any other agent can claim it. The run's verdict stays unchanged.")) return;
+  try { const r = await api(`/runs/${S.rid}/review`, {}); show([el("h2", {text: "Audit queued"}),
+    el("p", {text: `${r.id} is in the work queue. Its result appears there when an agent finishes it.`})]); }
+  catch (e) { alert(e.message); }
 };
 $("b-report").onclick = async () => {
   try { const r = await api(`/runs/${S.rid}/report`); show([el("h2", { text: "Write-up (Markdown)" }), el("div.box", { style: "max-height:65vh", text: r.markdown })], r.markdown); }
@@ -1718,7 +1751,7 @@ async function liveView(aid, first) {
     r.now.replaceChildren(el("b", { text: turn }), " · " + what + " · ", el("span", { "data-tick": L.since }));
     r.tok.textContent = `${tok(L.tok_in)} in · ${tok(L.tok_out)} out` + (L.phase === "model" && est ? ` · +≈${tok(est)} streaming in this turn` : "");
     const streaming = L.phase === "model";
-    r.streamTitle.textContent = !streaming ? (L.phase === "tool" ? "Tool running in the jail" : "Not streaming")
+    r.streamTitle.textContent = !streaming ? (L.phase === "tool" ? "Tool running" : "Not streaming")
       : { reasoning: "Streaming now: reasoning", text: "Streaming now: answer", tool: "Streaming now: tool call" }[L.tail_kind] || "Waiting for the first token";
     const stick = r.stream.scrollHeight - r.stream.scrollTop - r.stream.clientHeight < 30;
     r.stream.textContent = streaming ? (L.tail || "…") : L.phase === "tool" ? `${L.tool.name}  ${L.tool.arg || ""}` : "";

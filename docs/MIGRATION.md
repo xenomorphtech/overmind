@@ -11,7 +11,22 @@ This guide covers a single Linux server with systemd. It assumes Bash, sudo, GNU
 | TOML settings, dashboard login, and SSH replication | Operator profile, individual agent profiles, authenticated HTTP over loopback |
 | Locally scheduled model work | Separate worker processes claim leases under shared limits |
 
-Keep Python for workflows requiring SSH replica sync, automated decomposition, mathlib equivalence checks, advanced model tools, or provider settings with token accounting. The Python entry point in this checkout is `overmind-legacy`. An older virtual environment may still expose `overmind`. Use absolute paths for services and scripts.
+This repository no longer contains the Python version. The last commit that does is `e673d58`. To run an existing Python server or read its data, check that commit out separately with `git worktree add ../overmind-python e673d58`. The Python entry point there is `overmind-legacy`. An older virtual environment may still expose `overmind`. Use absolute paths for services and scripts.
+
+## Differences from the Python version
+
+| Python | Rust |
+| --- | --- |
+| Planning, exploration, glue review, referee panels, refutation, library reuse, empirical requirement | Same policy. One planner and one referee by default instead of two |
+| `overmind run`, `resume`, `status` | `run new`, `run start`, `run show` |
+| Neon planning and `neon-review` | Bind a worker to a Neon model, choose it as orchestrator, or queue `run review` |
+| Local jails with shell, file and submit tools for every model | Astra workers use remote Bash, Python and Lean. Other bundled workers answer in one step from the task text |
+| Research tools inside a job | The Astra `research` tool, or the CLI under the agent's own profile |
+| `replica` sync over SSH | Clients connect to one server through a forwarded port. `overmind export` makes a copy |
+| Saved proxy per provider in Settings | Each worker's environment: `OVERMIND_MODEL_PROXY`, `HTTPS_PROXY` |
+| Effort per role | Bind agents to models or tiers. `ASTRA_EFFORT` for Astra |
+
+Not available in Rust: recognizing equivalent Lean propositions through Mathlib elaboration, full Lean source files as submissions (only proof terms), step-by-step transcripts of model work, and two-way synchronization between servers.
 
 ## 1. Inventory and back up Python
 

@@ -3,7 +3,6 @@
 set -euo pipefail
 : "${OVERMIND_SSH:?set the executor SSH destination}"
 export PATH="$(dirname "$(realpath "${1:-native/target/debug/overmind}")"):$PATH"
-export PYTHONPATH="$PWD"
 dir=$(mktemp -d)
 cd "$dir"
 cleanup() {

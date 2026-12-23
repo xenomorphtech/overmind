@@ -41,6 +41,37 @@ pub struct UiAuth {
     failures: Mutex<HashMap<String, Vec<i64>>>,
 }
 
+/// Stores a salted hash of a new dashboard password. Existing sessions end when the
+/// server restarts.
+pub fn set_password(dir: &Path, password: &str) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    ensure!(
+        password.chars().count() >= 10,
+        "password must be at least 10 characters"
+    );
+    ensure!(
+        dir.join("server.config").try_exists()?,
+        "not a state directory created by overmind init"
+    );
+    let (mut salt, mut secret) = ([0u8; 16], [0u8; 32]);
+    for bytes in [&mut salt[..], &mut secret[..]] {
+        getrandom::fill(bytes).map_err(|_| anyhow::anyhow!("random source unavailable"))?;
+    }
+    let hash = scrypt_n16384_r8_p1(password.as_bytes(), &salt);
+    let body = json!({"salt":encode_hex(&salt),"hash":encode_hex(&hash),"secret":encode_hex(&secret)});
+    let temporary = dir.join(".ui_auth.new");
+    let _ = fs::remove_file(&temporary);
+    fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&temporary)?
+        .write_all(body.to_string().as_bytes())?;
+    fs::rename(temporary, dir.join("ui_auth.json"))?;
+    Ok(())
+}
+
 impl UiAuth {
     pub fn load(dir: &Path) -> Result<Option<Self>> {
         let path = dir.join("ui_auth.json");

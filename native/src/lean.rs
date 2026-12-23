@@ -6,7 +6,8 @@ pub fn check(prop: &str, term: &str) -> Result<()> {
     for input in [prop, term] {
         ensure!(
             !input.trim().is_empty() && input.len() <= 100_000,
-            "expected a Lean expression"
+            "{}expected a Lean expression",
+            roles::INVALID
         );
         ensure!(
             !input.contains('#')
@@ -29,7 +30,8 @@ pub fn check(prop: &str, term: &str) -> Result<()> {
                             | "import"
                             | "elab"
                     )),
-            "unsupported Lean expression"
+            "{}unsupported Lean expression",
+            roles::INVALID
         );
     }
     let mut nonce = [0u8; 16];
@@ -119,10 +121,19 @@ pub fn check(prop: &str, term: &str) -> Result<()> {
             .status()?
     };
     let output = fs::read_to_string(log)?;
+    let shown = output.chars().take(1000).collect::<String>();
+    // Failures to start the sandbox or reach the executor say nothing about the proof.
+    ensure!(
+        status.code() != Some(255)
+            && !["bwrap:", "timeout:", "prlimit:"]
+                .iter()
+                .any(|s| output.starts_with(s)),
+        "Lean check unavailable ({status}): {shown}"
+    );
     ensure!(
         status.success(),
-        "Lean rejected proof ({status}): {}",
-        output.chars().take(1000).collect::<String>()
+        "{}Lean rejected proof ({status}): {shown}",
+        roles::INVALID
     );
     if output.contains(&format!("'{name}' does not depend on any axioms")) {
         return Ok(());
@@ -140,7 +151,8 @@ pub fn check(prop: &str, term: &str) -> Result<()> {
     ensure!(
         list.split(',')
             .all(|x| matches!(x.trim(), "propext" | "Classical.choice" | "Quot.sound")),
-        "non-standard axioms"
+        "{}non-standard axioms",
+        roles::INVALID
     );
     Ok(())
 }

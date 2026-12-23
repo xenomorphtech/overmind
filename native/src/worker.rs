@@ -3,18 +3,28 @@
 use super::*;
 use std::process::{Command as Process, Stdio};
 
-fn infer(profile: &V, model: &str, task: &V, provider: &str) -> Result<String> {
-    let role = if task["input"]["formal"]
-        .as_str()
-        .is_some_and(|s| !s.is_empty())
-    {
-        "Return ONLY a Lean 4 proof term for the formal proposition. No markdown, no theorem declaration. Begin with by."
-    } else if task["task"] == "verify" {
-        "Independently check the candidate and evidence. Your answer must start with ACCEPT or REJECT, a space and a specific rationale. Reject unsupported claims."
+/// The model's answer with its input and output token counts, zero if unknown.
+type Answer = (String, u32, u32);
+
+fn infer(
+    profile: &V,
+    model: &str,
+    task: &V,
+    provider: &str,
+    rejected: Option<&V>,
+) -> Result<Answer> {
+    let role = if let Some(kind) = task["task"].as_str() {
+        roles::for_task(kind, &task["input"])
     } else {
-        "Solve the stated task. Provide a concise result with reproducible reasoning. Never claim a check you did not perform."
+        "Solve the stated task. Provide a concise result with reproducible reasoning. Never claim a check you did not perform.".to_owned()
     };
     let mut payload = json!({"title":task["title"],"input":task["input"]});
+    if let Some(input) = payload["input"].as_object_mut() {
+        input.remove("instructions"); // already in the role
+    }
+    if let Some(rejected) = rejected {
+        payload["rejected_answer"] = rejected.clone(); // correct this mistake
+    }
     if let Some(digest) = task["prompt_sha256"].as_str() {
         payload["prompt"] = call(
             profile,
@@ -86,7 +96,7 @@ fn infer(profile: &V, model: &str, task: &V, provider: &str) -> Result<String> {
             "empty model response: {}",
             String::from_utf8_lossy(&out.stderr).trim()
         );
-        return Ok(text);
+        return Ok((text, 0, 0));
     }
     let url = env::var("OVERMIND_MODEL_URL")
         .context("set OVERMIND_MODEL_URL to a chat completions endpoint")?;
@@ -109,10 +119,15 @@ fn infer(profile: &V, model: &str, task: &V, provider: &str) -> Result<String> {
     let output: V = req
         .send_json(json!({"model":model,"messages":[{"role":"user","content":prompt}]}))?
         .into_json()?;
-    Ok(output["choices"][0]["message"]["content"]
+    let used = |key: &str| {
+        let n = output["usage"][key].as_u64().unwrap_or(0);
+        u32::try_from(n).unwrap_or(u32::MAX)
+    };
+    let text = output["choices"][0]["message"]["content"]
         .as_str()
         .context("missing model response")?
-        .to_owned())
+        .to_owned();
+    Ok((text, used("prompt_tokens"), used("completion_tokens")))
 }
 pub fn drive(
     profile: &V,
@@ -150,27 +165,42 @@ pub fn drive(
             continue;
         }
         let id = item["id"].as_str().context("no task id")?.to_string();
-        let result = (|| -> Result<V> {
-            call(
-                profile,
-                &Action::Acquire {
-                    id: id.clone(),
-                    provider: Some(provider.into()),
-                },
-            )?;
-            let text = infer(profile, model, &item, provider)?;
-            call(
-                profile,
-                &Action::Work {
-                    command: Work::Finish {
+        let result = roles::deliver(
+            &item,
+            |rejected| {
+                call(
+                    profile,
+                    &Action::Acquire {
                         id: id.clone(),
-                        result: text,
-                        file: vec![],
-                        files: V::Null,
+                        provider: Some(provider.into()),
                     },
-                },
-            )
-        })();
+                )?;
+                let (text, input, output) =
+                    infer(profile, model, &item, provider, rejected.as_ref())?;
+                call(
+                    profile,
+                    &Action::Release {
+                        id: id.clone(),
+                        input,
+                        output,
+                    },
+                )?;
+                Ok(text)
+            },
+            |text| {
+                call(
+                    profile,
+                    &Action::Work {
+                        command: Work::Finish {
+                            id: id.clone(),
+                            result: text,
+                            file: vec![],
+                            files: V::Null,
+                        },
+                    },
+                )
+            },
+        );
         match result {
             Ok(done) => println!("{}", json!({"id":id,"status":done["status"]})),
             Err(e) => {

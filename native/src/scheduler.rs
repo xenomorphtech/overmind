@@ -34,8 +34,8 @@ pub fn configure(c: &Connection, v: V) -> Result<V> {
                 && l["inflight"]
                     .as_u64()
                     .is_some_and(|x| (1..=1024).contains(&x))
-                && l["tpm"] == 0,
-            "invalid provider limits; token accounting unavailable"
+                && l["tpm"].as_u64().is_some_and(|x| x <= 10_000_000_000),
+            "invalid provider limits"
         );
     }
     put(c, &json!({"id":"limits","kind":"config","limits":v}))?;
@@ -83,6 +83,13 @@ fn usage(c: &Connection, key: &str) -> Result<i64> {
         |r| r.get(0),
     )?)
 }
+fn tokens(c: &Connection, key: &str) -> Result<i64> {
+    Ok(c.query_row(
+        "SELECT coalesce(SUM(amount),0) FROM tokens WHERE provider=? AND started>?",
+        (key, now() - 60),
+        |r| r.get(0),
+    )?)
+}
 pub fn overview(c: &Connection) -> Result<V> {
     let items = pending(c)?;
     let mut streams = vec![];
@@ -92,7 +99,7 @@ pub fn overview(c: &Connection) -> Result<V> {
     for (k, p) in providers.as_object_mut().unwrap() {
         p["used"] = json!(usage(c, k)?);
         p["active"] = json!(0);
-        p["tokens"] = json!(0);
+        p["tokens"] = json!(tokens(c, k)?);
         p["waiting"] = json!(0);
     }
     for x in items.iter().filter(|x| x["status"] == "active") {
@@ -124,10 +131,11 @@ pub fn execute(c: &Connection, actor: &str, a: Action) -> Result<V> {
         provider,
         rpm,
         inflight,
+        tpm,
     } = a
     {
         let mut policy = limits(c)?;
-        if compute.is_none() && provider.is_none() && rpm.is_none() && inflight.is_none() {
+        if compute.is_none() && provider.is_none() && rpm.is_none() && inflight.is_none() && tpm.is_none() {
             return Ok(policy);
         }
         ensure!(actor == "operator", "operator only");
@@ -145,8 +153,14 @@ pub fn execute(c: &Connection, actor: &str, a: Action) -> Result<V> {
             if let Some(n) = inflight {
                 p["inflight"] = json!(n)
             }
+            if let Some(n) = tpm {
+                p["tpm"] = json!(n)
+            }
         } else {
-            ensure!(rpm.is_none() && inflight.is_none(), "specify a provider")
+            ensure!(
+                rpm.is_none() && inflight.is_none() && tpm.is_none(),
+                "specify a provider"
+            )
         }
         return configure(c, policy);
     }
@@ -265,13 +279,12 @@ pub fn execute(c: &Connection, actor: &str, a: Action) -> Result<V> {
                     x["status"] == "queued"
                         && x["implement"].is_string() == implementation
                         && policy.can(x["id"].as_str().unwrap())
-                        && x["exclude"] != actor
                         && (excluded.is_empty()
                             || !x["tags"].as_array().is_some_and(|t| {
                                 t.iter()
                                     .any(|v| v.as_str().is_some_and(|s| excluded.iter().any(|e| e == s)))
                             }))
-                        && runs::available(c, x, &tasks)
+                        && runs::available(c, x, &tasks, actor, &policy.model)
                 }) else {
                     return Ok(V::Null);
                 };
@@ -283,7 +296,7 @@ pub fn execute(c: &Connection, actor: &str, a: Action) -> Result<V> {
             );
             ensure!(x["status"] == "queued", "request unavailable");
             ensure!(
-                x["exclude"] != actor && runs::available(c, &x, &tasks),
+                runs::available(c, &x, &tasks, actor, &policy.model),
                 "unavailable to this agent"
             );
             x["started"] = json!(now());
@@ -327,6 +340,7 @@ pub fn execute(c: &Connection, actor: &str, a: Action) -> Result<V> {
                 event_files = Some(stored);
             }
             x["status"] = json!("satisfied");
+            x["finished"] = json!(now());
             x["operation"] = V::Null;
             x["result"] = json!(result);
             x
@@ -350,6 +364,11 @@ pub fn execute(c: &Connection, actor: &str, a: Action) -> Result<V> {
                         && usage(c, &key)? < p["rpm"].as_i64().unwrap(),
                     "provider busy"
                 );
+                let budget = p["tpm"].as_i64().unwrap_or(0);
+                ensure!(
+                    budget == 0 || tokens(c, &key)? < budget,
+                    "provider busy: token limit reached"
+                );
                 c.execute("DELETE FROM traffic WHERE started<=?", [now() - 60])?;
                 c.execute("INSERT INTO traffic VALUES(?,?)", (&key, now()))?;
                 x["operation"] = json!({"provider":key,"started":now()});
@@ -362,8 +381,24 @@ pub fn execute(c: &Connection, actor: &str, a: Action) -> Result<V> {
             put(c, &x)?;
             return Ok(x);
         }
-        Action::Release { id } => {
+        Action::Release { id, input, output } => {
             let mut x = active(&id)?;
+            if let Some(key) = x["operation"]["provider"].as_str()
+                && (input > 0 || output > 0)
+            {
+                c.execute("DELETE FROM tokens WHERE started<=?", [now() - 60])?;
+                c.execute(
+                    "INSERT INTO tokens VALUES(?,?,?)",
+                    (key, now(), i64::from(input) + i64::from(output)),
+                )?;
+                if let Some(id) = x["run"].as_str() {
+                    let mut r = get(c, id)?;
+                    for (key, n) in [("input", input), ("output", output)] {
+                        r["tokens"][key] = json!(r["tokens"][key].as_i64().unwrap_or(0) + i64::from(n))
+                    }
+                    put(c, &r)?;
+                }
+            }
             x["operation"] = V::Null;
             put(c, &x)?;
             return Ok(x);

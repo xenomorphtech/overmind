@@ -114,7 +114,9 @@ impl State {
             access::Policy::load(&db, actor)?.authorize(&db, &a)?;
             let id = db::canonical(id)?;
             let t = db::get(&db, &id)?;
-            if let Some(prop) = t["input"]["formal"].as_str().filter(|s| !s.is_empty()) {
+            if runs::needs_kernel(&t, result)
+                && let Some(prop) = t["input"]["formal"].as_str()
+            {
                 ensure!(
                     t["status"] == "active"
                         && t["owner"] == actor
@@ -284,7 +286,15 @@ impl State {
                 let _ = self.wake.send(Wake::Change);
                 Ok(result)
             }
-            ("GET", "/api/settings/providers") => Ok(json!([])),
+            ("GET", "/api/settings/providers") => {
+                let limits = scheduler::limits(&self.conn.lock().unwrap())?;
+                Ok(limits["providers"]
+                    .as_object()
+                    .into_iter()
+                    .flat_map(|m| m.keys())
+                    .map(|k| json!({"provider":k}))
+                    .collect())
+            }
             ("GET", "/api/settings/limits") => scheduler::limits(&self.conn.lock().unwrap()),
             ("POST", "/api/settings/limits") => {
                 scheduler::configure(&self.conn.lock().unwrap(), body)
@@ -479,7 +489,7 @@ impl State {
                 (
                     200,
                     "text/html; charset=utf-8",
-                    include_str!("../../overmind/ui.html")
+                    include_str!("../ui/ui.html")
                         .replace("__TOKEN__", tok)
                         .replace("__AUTH__", auth_flag)
                         .into_bytes(),
@@ -488,7 +498,7 @@ impl State {
             "/overmind.webp" => (
                 200,
                 "image/webp",
-                include_bytes!("../../overmind/overmind.webp").to_vec(),
+                include_bytes!("../ui/overmind.webp").to_vec(),
             ),
             _ => {
                 let (code, out) = match self.route(&mut req, &mut park) {

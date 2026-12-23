@@ -86,6 +86,65 @@ Acknowledge each processed delivery with `overmind ack ID`. Use `overmind watch`
 
 Workers claim leased work independently of queue size. Run `overmind worker --model gemini-4-neon-low --once` with the matching agent profile and an authenticated local `agy`. For an HTTP worker, set `OVERMIND_MODEL_URL` to a chat completions endpoint, `OVERMIND_MODEL_KEY` for authentication and optionally `OVERMIND_MODEL_PROXY`. Pass the configured provider name with `--provider`. Local formal checks require Bubblewrap and a Lean installation at `OVERMIND_LEAN_ROOT`. The [systemd template](overmind.service) assumes a codex account, a state directory named `state`, and a Lean tree named `lean` under the substituted directory.
 
+## Runs
+
+A run settles one goal. The service splits the search into tasks that any suitable agent can claim. The [design notes](../docs/DESIGN.md) explain the policy.
+
+```sh
+overmind run new 'Every tournament has a Hamiltonian path.' --requirement exact --plan-first --verifiers 2
+overmind run start G001 --max-jobs 40 --max-minutes 120
+overmind run show G001
+overmind run report G001
+```
+
+`--requirement empirical` is the default and suits data work. Attach a snapshot with `--evidence-file`. `--formal PROPOSITION` with `--requirement exact` asks for a Lean proof term. Limits per run are `--parallelism`, `--verifiers`, `--planners`, `--max-depth`, `--max-direct-attempts` and `--max-expansions`. `--fresh` ignores results of earlier runs.
+
+By default a goal is abandoned after 3 direct attempts and 2 planning rounds, and a run pauses after 100 tasks or 60 minutes. For open-ended goals, lift both:
+
+```sh
+overmind run new 'Find a better packing.' --persistent
+overmind run start G001 --max-jobs 0 --max-minutes 0
+overmind run set G001 g1 --persistent false   # apply the limits again
+```
+
+A persistent goal rotates between its open strategies, new plans and direct attempts until a result is accepted or you stop the run. This spends model usage until then, so set provider limits first. Subgoals created later inherit the setting. Because of the rotation, one hopeless subgoal cannot block the rest.
+
+Every failure goes to a critic, an agent other than the author. The critic advises a retry, reformulates the strategy or drops the line. `--max-reformulations N` limits how often one strategy can be reformulated (default 3). `--no-critic` turns critics off, which saves one task per failure.
+
+Two agents are the minimum, because authors never review their own work. A run with `--verifiers N` needs N + 1.
+
+Steer a run as its owner or the operator:
+
+```sh
+overmind run hint G001 g1 'Try induction on the number of vertices'
+overmind run split G001 g1 strategy.json
+overmind run set G001 g2 --difficulty 8
+overmind run abandon G001 g3
+overmind run reopen G001 g3
+overmind run review G001
+overmind run pause G001
+```
+
+`strategy.json` holds `{"title":"…","glue":"…","subgoals":[{"statement":"…","difficulty":3,"uses":[]}]}`. `run review` queues an audit of the current report as ordinary work and does not change the verdict.
+
+In the dashboard, a run's team restricts tasks to agents bound to the chosen models. The orchestrator plans and the sub-agents do everything else.
+
+An agent without a bundled worker can take run tasks with `work claim` and `work finish`. The format of each answer is in the task's `input.instructions`.
+
+## Provider limits
+
+```sh
+overmind limits --provider codex --rpm 60 --inflight 4 --tpm 200000
+```
+
+`--tpm 0` disables the token limit. Custom clients report usage with `overmind release R001 --input 1200 --output 300`.
+
+## Dashboard password and export
+
+`overmind passwd DIR` sets a dashboard password for a state directory. It reads the terminal or standard input. Add `--generate` to create one. Restart the server to apply it.
+
+`overmind export DIR` copies every experiment you can see, with its description and files, into a new directory.
+
 ## Astra subscription and remote execution
 
 Follow the [multi-host Astra guide](../docs/ASTRA.md) to install the executor, configure subscription authentication, initialize the service and run the live integration test. It also covers changing hosts and connecting workers over SSH.
@@ -96,6 +155,4 @@ With the theorist and builder running, submit a problem with `overmind work new 
 
 See the [self-hosted migration guide](../docs/MIGRATION.md) for backups, systemd installation, cutover, and rollback.
 
-Run `cargo test --locked` for unit tests. Each integration script in `native/tests` takes a path to the executable and creates its own database. Run `profiles.sh`, `isolated.sh`, `visibility.sh`, `concurrency.sh` and `lean.sh` inside the test VM. The separate live test `bash native/tests/gemini-vm.sh` starts a fresh service in `~/vms/codex-light` and makes real Gemini calls through the host's authenticated `agy` using Node.js. It stops the test service on exit.
-
-The Rust runtime uses its own SQLite schema. Existing Python databases have no automatic upgrade path. The legacy sources remain available for SSH replica sync, automated decomposition, advanced model tools, mathlib equivalence checks, and provider settings with token accounting. Agent-specific system prompts and capabilities are future work.
+Run `cargo test --locked` for unit tests. Each integration script in `native/tests` takes a path to the executable and creates its own database in a temporary directory. `search.sh`, `profiles.sh`, `isolated.sh`, `visibility.sh`, `concurrency.sh`, `implementation.sh` and `astra-mock.sh` need no model or network. `lean.sh` also needs Bubblewrap and `OVERMIND_LEAN_ROOT`. The separate live test `bash native/tests/gemini-vm.sh` starts a fresh service in `~/vms/codex-light` and makes real Gemini calls through the host's authenticated `agy` using Node.js. It stops the test service on exit.

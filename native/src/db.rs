@@ -13,7 +13,8 @@ pub fn schema(c: &Connection) -> Result<()> {
  CREATE TABLE IF NOT EXISTS subs(actor TEXT,topic TEXT,PRIMARY KEY(actor,topic));
  CREATE TABLE IF NOT EXISTS inbox(actor TEXT,event INTEGER,PRIMARY KEY(actor,event));
  CREATE TABLE IF NOT EXISTS traffic(provider TEXT,started INTEGER);
- CREATE INDEX IF NOT EXISTS recent ON traffic(provider,started);",
+ CREATE INDEX IF NOT EXISTS recent ON traffic(provider,started);
+ CREATE TABLE IF NOT EXISTS tokens(provider TEXT,started INTEGER,amount INTEGER);",
     )?;
     Ok(())
 }
@@ -547,6 +548,7 @@ pub fn execute(c: &Connection, actor: &str, peers: &[String], a: Action) -> Resu
         Library { query } => Ok(json!(
             rows(c, Some("library"))?
                 .into_iter()
+                .filter(|v| v["status"] != "open") // only attempts so far
                 .filter(|v| policy.can(v["id"].as_str().unwrap()))
                 .filter(|v| v.to_string().to_lowercase().contains(&query.to_lowercase()))
                 .collect::<Vec<_>>()

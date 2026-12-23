@@ -8,19 +8,19 @@ Use this guide for a new Linux controller and a separate Linux executor. You can
 | Executor | A fresh sandbox for each Bash, Python or Lean program, including formal checks | Local systemd, Bubblewrap and the installed toolchains |
 | Optional workstation | Browser or CLI | Controller over SSH |
 
-The [Astra worker](../overmind/astra.py) uses Overmind's [direct streaming OAuth client](../overmind/models/codex.py). It reads the controller user's ChatGPT login from `~/.codex/auth.json`. The executor receives program source over stdin. It needs neither model credentials nor Overmind profiles. Program outputs can become part of subsequent model inputs.
+The [Astra worker](../native/src/astra.rs) is part of the Rust executable and streams directly from the subscription endpoint. It reads the controller user's ChatGPT login from `~/.codex/auth.json`. The executor receives program source over stdin. It needs neither model credentials nor Overmind profiles. Program outputs can become part of subsequent model inputs.
 
 ## 1. Prepare the controller
 
-Use a complete checkout, including `.cargo/config.toml`, `native/` and `overmind/`. Install a current stable Rust toolchain with Cargo and Rust 2024 support, a C compiler for bundled SQLite, Python 3.11+, OpenSSH client, Bash and CA certificates. The tests also use `jq` and GNU `timeout`.
+Use a complete checkout, including `.cargo/config.toml` and `native/`. Install a current stable Rust toolchain with Cargo and Rust 2024 support, a C compiler for bundled SQLite, OpenSSH client, Bash and CA certificates. The tests also use `jq`, GNU `timeout` and Python 3.
 
 ```bash
 cargo build --locked
-python3 -c 'from overmind.models import Codex'
 bash native/tests/implementation.sh
+bash native/tests/astra-mock.sh
 ```
 
-The last command checks queue routing and result retrieval in a disposable instance without using the subscription. The launcher uses the debug build. Keep the Python package importable from the worker's working directory even if you install the Rust binary elsewhere.
+The last two commands check queue routing and the Astra workers in disposable instances, with a scripted model and executor. They do not use the subscription. The launcher uses the debug build. The workers need no Python on the controller and run from any directory.
 
 Sign in with `codex login` under the account running the workers and choose ChatGPT. Use a file-backed login. Check that `test -r "$HOME/.codex/auth.json"` succeeds. Overmind reads OAuth tokens directly and does not refresh them. A readable file alone cannot confirm the session is valid. The live test below checks this.
 
@@ -89,7 +89,7 @@ printf '%s\n' 'print(6 * 7)' | ssh -T -o BatchMode=yes "$OVERMIND_SSH" /usr/loca
 printf '%s\n' '#eval 6 * 7' | ssh -T -o BatchMode=yes "$OVERMIND_SSH" /usr/local/bin/overmind-run lean
 ```
 
-Each program starts with a temporary filesystem and isolated network. The runner caps memory at 1200 MiB, tasks at 48, CPU at one core, runtime at 40 seconds and logs at 64 KiB. Oversized logs cause exit 66. The builder returns up to 4000 characters per language. These limits apply per invocation. Size concurrency for the executor's available memory.
+Each program starts with a temporary filesystem and isolated network. The runner caps memory at 1200 MiB, tasks at 48, CPU at one core, runtime at 40 seconds and logs at 64 KiB. Oversized logs cause exit 66. The builder returns up to 16000 characters per run. These limits apply per invocation. Size concurrency for the executor's available memory.
 
 To exercise delegation, Bash and formal verification end to end, run the following optional test. It **uses real subscription calls** and a temporary database on port 18958. Set `TEST_PORT` to choose another port.
 
@@ -180,7 +180,6 @@ Repeat the last command until the run settles. Look for `status: proved` and `pr
 | Symptom | Check |
 | --- | --- |
 | OAuth 401 or an expired token | Renew the ChatGPT login under the worker account. Confirm the file exists in that account's home and rerun the live test. |
-| `No module named overmind.astra` | Start the worker at the checkout root or set `PYTHONPATH` to that directory. |
 | Request remains queued | Check `overmind work list`, the builder's `whoami`, tag visibility and the worker logs. Ordinary workers skip implementation jobs. |
 | Unknown provider or model mismatch | Check `overmind models` as operator. Bind the same model ending in `-astra` as the worker flag and configure limits under `codex`. |
 | Runner exits before producing output | Repeat the probes as the actual service user. Check SSH batch login, systemd permissions, Bubblewrap user namespaces and executable paths. |
