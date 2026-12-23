@@ -86,6 +86,23 @@ Acknowledge each processed delivery with `overmind ack ID`. Use `overmind watch`
 
 Workers claim leased work independently of queue size. Run `overmind worker --model gemini-4-neon-low --once` with the matching agent profile and an authenticated local `agy`. For an HTTP worker, set `OVERMIND_MODEL_URL` to a chat completions endpoint, `OVERMIND_MODEL_KEY` for authentication and optionally `OVERMIND_MODEL_PROXY`. Pass the configured provider name with `--provider`. Local formal checks require Bubblewrap and a Lean installation at `OVERMIND_LEAN_ROOT`. The [systemd template](overmind.service) assumes a codex account, a state directory named `state`, and a Lean tree named `lean` under the substituted directory.
 
+## Sessions and recorded output
+
+The dashboard's **Sessions** page gives tasks to connected workers in the style of a command-line agent. Write a task, choose a model, attach text files and watch the reply as it is written. Reply to continue, or press **Stop**. A follow-up is a new request that carries the earlier conversation and files. The same is available on the command line:
+
+```sh
+overmind work new 'Find a shorter proof' --model MODEL
+overmind work new 'Now without induction' --continues R001
+overmind log R002 --follow
+overmind work cancel R002
+```
+
+Workers must be running for anything to happen. The page says when none is connected.
+
+The bundled workers send what they produce about once a second: instructions, input, reasoning summaries, answers, tool calls, tool results, errors and token counts. This applies to every task, including those of runs; open a task in a run to see its output. Every attempt keeps its own stream, including failed, interrupted and stopped ones. Streams are stored in the service's database and are never deleted, so watch its size on small disks. Only the operator, the request's creator and the agents that worked on it can read them, so referees judge results without seeing the author's reasoning.
+
+`agy` prints its answer without its internal steps, so only that text is recorded for it. Other programs can record their output for a request they have claimed: `my-tool | overmind record R001`.
+
 ## Runs
 
 A run settles one goal. The service splits the search into tasks that any suitable agent can claim. The [design notes](../docs/DESIGN.md) explain the policy.
@@ -155,4 +172,4 @@ With the theorist and builder running, submit a problem with `overmind work new 
 
 See the [self-hosted migration guide](../docs/MIGRATION.md) for backups, systemd installation, cutover, and rollback.
 
-Run `cargo test --locked` for unit tests. Each integration script in `native/tests` takes a path to the executable and creates its own database in a temporary directory. `search.sh`, `profiles.sh`, `isolated.sh`, `visibility.sh`, `concurrency.sh`, `implementation.sh` and `astra-mock.sh` need no model or network. `lean.sh` also needs Bubblewrap and `OVERMIND_LEAN_ROOT`. The separate live test `bash native/tests/gemini-vm.sh` starts a fresh service in `~/vms/codex-light` and makes real Gemini calls through the host's authenticated `agy` using Node.js. It stops the test service on exit.
+Run `cargo test --locked` for unit tests. Each integration script in `native/tests` takes a path to the executable and creates its own database in a temporary directory. `sessions.sh`, `search.sh`, `profiles.sh`, `isolated.sh`, `visibility.sh`, `concurrency.sh`, `implementation.sh` and `astra-mock.sh` need no model or network. `lean.sh` also needs Bubblewrap and `OVERMIND_LEAN_ROOT`. The separate live test `bash native/tests/gemini-vm.sh` starts a fresh service in `~/vms/codex-light` and makes real Gemini calls through the host's authenticated `agy` using Node.js. It stops the test service on exit.

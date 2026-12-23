@@ -111,7 +111,7 @@ pub fn overview(c: &Connection) -> Result<V> {
         } else {
             "compute"
         };
-        let stream = json!({"request":x["id"],"title":x["title"],"phase":phase,"run":x["run"],"stream":x["id"],"model":x["owner"],"kind":"research","started":op["started"]});
+        let stream = json!({"request":x["id"],"title":x["title"],"phase":phase,"run":x["run"],"stream":x["id"],"model":x["owner"],"kind":"research","started":if op["started"].is_number() { &op["started"] } else { &x["started"] },"tail":record::tail(c, x)?});
         if let Some(slot) = op["slot"].as_u64() {
             workers[slot.to_string()] = stream.clone()
         }
@@ -120,8 +120,51 @@ pub fn overview(c: &Connection) -> Result<V> {
         }
         streams.push(stream);
     }
+    let mut items = items;
+    // Requests cancelled by hand stay listed. A run's own housekeeping does not.
+    items.extend(
+        rows(c, Some("request"))?
+            .into_iter()
+            .filter(|x| x["status"] == "cancelled" && x["run"].is_null()),
+    );
+    for x in &mut items {
+        for key in ["input", "result"] {
+            x.as_object_mut().unwrap().remove(key); // can be large, see the request itself
+        }
+    }
     Ok(
         json!({"capacity":policy["compute"],"frontiers":rows(c,Some("frontier"))?,"items":items,"streams":streams,"workers":workers,"providers":providers,"automatic":false}),
+    )
+}
+/// Collects what a follow-up needs from the request it continues.
+fn follow_up(c: &Connection, policy: &access::Policy, id: &str) -> Result<V> {
+    let id = canonical(id)?;
+    ensure!(policy.can(&id), "record unavailable");
+    let x = get(c, &id)?;
+    ensure!(
+        x["kind"] == "request" && matches!(x["status"].as_str(), Some("satisfied" | "cancelled")),
+        "only finished requests can be continued"
+    );
+    ensure!(
+        x["run"].is_null() && x["implement"].is_null(),
+        "steer runs with hints; code requests cannot be continued"
+    );
+    let asked = match x["prompt_sha256"].as_str() {
+        Some(digest) => c.query_row("SELECT body FROM objects WHERE hash=?", [digest], |r| {
+            r.get::<_, String>(0)
+        })?,
+        None => x["title"].as_str().unwrap_or_default().to_owned(),
+    };
+    let mut turns = tree::list(&x["input"]["conversation"]).to_vec();
+    turns.push(json!({"request":asked,"answer":if x["result"].is_null() { json!("(stopped before an answer)") } else { x["result"].clone() }}));
+    // Keep the most recent exchanges within a size that models can read.
+    while turns.len() > 1 && json!(turns).to_string().len() > 200_000 {
+        turns.remove(0);
+    }
+    let mut files = x["files"].as_object().cloned().unwrap_or_default();
+    files.extend(x["result_files"].as_object().cloned().unwrap_or_default());
+    Ok(
+        json!({"id":id,"tags":x["tags"],"for_model":x["for_model"],"conversation":turns,"files":files}),
     )
 }
 pub fn execute(c: &Connection, actor: &str, a: Action) -> Result<V> {
@@ -135,7 +178,12 @@ pub fn execute(c: &Connection, actor: &str, a: Action) -> Result<V> {
     } = a
     {
         let mut policy = limits(c)?;
-        if compute.is_none() && provider.is_none() && rpm.is_none() && inflight.is_none() && tpm.is_none() {
+        if compute.is_none()
+            && provider.is_none()
+            && rpm.is_none()
+            && inflight.is_none()
+            && tpm.is_none()
+        {
             return Ok(policy);
         }
         ensure!(actor == "operator", "operator only");
@@ -207,9 +255,23 @@ pub fn execute(c: &Connection, actor: &str, a: Action) -> Result<V> {
                     prompt_body,
                     files,
                     deliverables,
+                    model,
+                    continues,
                     ..
                 },
         } => {
+            let prior = continues
+                .map(|id| follow_up(c, &policy, &id))
+                .transpose()?
+                .unwrap_or_default();
+            let tags = if tags.is_empty() && prior["tags"].is_array() {
+                serde_json::from_value(prior["tags"].clone())?
+            } else {
+                tags
+            };
+            let model = model
+                .filter(|m| !m.is_empty())
+                .or_else(|| prior["for_model"].as_str().map(str::to_owned));
             ensure!(
                 rank(&priority).is_some() && !title.trim().is_empty(),
                 "invalid title or priority"
@@ -242,7 +304,13 @@ pub fn execute(c: &Connection, actor: &str, a: Action) -> Result<V> {
                 ensure!(map.len() <= 32, "too many files");
                 for (key, body) in map {
                     ensure!(db::valid_filename(key), "invalid filename");
-                    stored_files[key] = json!(db::store(c, body.as_str().context("expected text")?)?);
+                    stored_files[key] =
+                        json!(db::store(c, body.as_str().context("expected text")?)?);
+                }
+            }
+            for (name, digest) in prior["files"].as_object().into_iter().flatten() {
+                if stored_files[name].is_null() && stored_files.as_object().unwrap().len() < 32 {
+                    stored_files[name] = digest.clone();
                 }
             }
             let prompt_sha = match prompt_body {
@@ -250,6 +318,13 @@ pub fn execute(c: &Connection, actor: &str, a: Action) -> Result<V> {
                 None => None,
             };
             let mut rec = json!({"implement":implement,"tags":access::labels(&tags)?,"creator":actor,"id":allocate(c,"R","request")?,"kind":"request","created":now(),"title":title,"priority":priority,"frontier":frontier,"depends_on":deps,"status":if deps.is_empty(){"queued"}else{"waiting"}});
+            if let Some(model) = model {
+                rec["for_model"] = json!(model);
+            }
+            if prior.is_object() {
+                rec["continues"] = prior["id"].clone();
+                rec["input"] = json!({"conversation":prior["conversation"]});
+            }
             if let Some(sha) = prompt_sha {
                 rec["prompt_sha256"] = json!(sha);
                 event_sha256 = Some(sha);
@@ -281,8 +356,9 @@ pub fn execute(c: &Connection, actor: &str, a: Action) -> Result<V> {
                         && policy.can(x["id"].as_str().unwrap())
                         && (excluded.is_empty()
                             || !x["tags"].as_array().is_some_and(|t| {
-                                t.iter()
-                                    .any(|v| v.as_str().is_some_and(|s| excluded.iter().any(|e| e == s)))
+                                t.iter().any(|v| {
+                                    v.as_str().is_some_and(|s| excluded.iter().any(|e| e == s))
+                                })
                             }))
                         && runs::available(c, x, &tasks, actor, &policy.model)
                 }) else {
@@ -299,6 +375,7 @@ pub fn execute(c: &Connection, actor: &str, a: Action) -> Result<V> {
                 runs::available(c, &x, &tasks, actor, &policy.model),
                 "unavailable to this agent"
             );
+            record::close(c, &mut x, "interrupted")?;
             x["started"] = json!(now());
             x["owner"] = json!(actor);
             x["status"] = json!("active");
@@ -317,13 +394,55 @@ pub fn execute(c: &Connection, actor: &str, a: Action) -> Result<V> {
             command: Yield { id },
         } => {
             let mut x = active(&id)?;
+            record::close(c, &mut x, "yielded")?;
             x["owner"] = V::Null;
             x["operation"] = V::Null;
             x["status"] = json!("queued");
             x
         }
         Action::Work {
-            command: Finish { id, result, files, .. },
+            command: Cancel { id },
+        } => {
+            let mut x = find(&id)?;
+            ensure!(
+                actor == "operator" || x["creator"] == actor,
+                "creator or operator required"
+            );
+            ensure!(x["run"].is_null(), "stop or steer the run instead");
+            ensure!(x["status"] != "satisfied", "request already finished");
+            record::close(c, &mut x, "cancelled")?;
+            x["status"] = json!("cancelled");
+            x["operation"] = V::Null;
+            x["finished"] = json!(now());
+            x
+        }
+        Action::Record { id, events } => {
+            let mut x = active(&id)?;
+            record::append(c, &mut x, &policy.model, &events)?;
+            x["until"] = json!(now() + 300);
+            put(c, &x)?;
+            return Ok(json!({"until":x["until"]}));
+        }
+        // Streams hold a worker's prompts and private reasoning. Other agents,
+        // referees in particular, judge the submitted result only.
+        Action::Log { id, after } => {
+            let x = get(c, &canonical(&id)?)?;
+            ensure!(x["kind"] == "request", "expected a request ID");
+            let started: bool = c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM streams WHERE request=? AND actor=?)",
+                (x["id"].as_str(), actor),
+                |r| r.get(0),
+            )?;
+            ensure!(
+                actor == "operator" || x["creator"] == actor || x["owner"] == actor || started,
+                "only the operator, the creator and its own workers can read this log"
+            );
+            return record::log(c, &x, after);
+        }
+        Action::Work {
+            command: Finish {
+                id, result, files, ..
+            },
         } => {
             ensure!(!result.trim().is_empty(), "provide result");
             let mut x = active(&id)?;
@@ -339,6 +458,7 @@ pub fn execute(c: &Connection, actor: &str, a: Action) -> Result<V> {
                 x["result_files"] = stored.clone();
                 event_files = Some(stored);
             }
+            record::close(c, &mut x, "finished")?;
             x["status"] = json!("satisfied");
             x["finished"] = json!(now());
             x["operation"] = V::Null;
@@ -394,7 +514,8 @@ pub fn execute(c: &Connection, actor: &str, a: Action) -> Result<V> {
                 if let Some(id) = x["run"].as_str() {
                     let mut r = get(c, id)?;
                     for (key, n) in [("input", input), ("output", output)] {
-                        r["tokens"][key] = json!(r["tokens"][key].as_i64().unwrap_or(0) + i64::from(n))
+                        r["tokens"][key] =
+                            json!(r["tokens"][key].as_i64().unwrap_or(0) + i64::from(n))
                     }
                     put(c, &r)?;
                 }
@@ -405,8 +526,7 @@ pub fn execute(c: &Connection, actor: &str, a: Action) -> Result<V> {
         }
         _ => bail!("unknown operation"),
     };
-    let mut ev_body =
-        json!({"request":item["id"],"status":item["status"],"title":item["title"]});
+    let mut ev_body = json!({"request":item["id"],"status":item["status"],"title":item["title"]});
     if let Some(sha) = event_sha256 {
         ev_body["sha256"] = json!(sha);
     }

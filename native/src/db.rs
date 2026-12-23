@@ -16,6 +16,7 @@ pub fn schema(c: &Connection) -> Result<()> {
  CREATE INDEX IF NOT EXISTS recent ON traffic(provider,started);
  CREATE TABLE IF NOT EXISTS tokens(provider TEXT,started INTEGER,amount INTEGER);",
     )?;
+    c.execute_batch(record::SCHEMA)?;
     Ok(())
 }
 pub fn canonical(id: &str) -> Result<String> {

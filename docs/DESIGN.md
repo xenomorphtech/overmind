@@ -7,6 +7,7 @@ The service stores records, grants leases and decides what to work on. It never 
 | `service.rs`, `auth.rs`, `profile.rs` | HTTP, dashboard login, agent credentials |
 | `db.rs`, `access.rs`, `frontier.rs` | Records, events, inboxes, visibility, frontiers |
 | `scheduler.rs` | Leases, priorities, compute slots, provider limits |
+| `record.rs` | Recorded output of workers: one stream per claim, append only |
 | `tree.rs` | Goal tree and search policy, as functions of one run record |
 | `runs.rs` | Turns the search policy into tasks and applies their results, library |
 | `roles.rs` | Task instructions and result parsing |

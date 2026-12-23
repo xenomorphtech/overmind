@@ -257,6 +257,9 @@ fn eligible(x: &V, r: &V, tasks: &[V], actor: &str, model: &str) -> bool {
     allowed.is_empty() || allowed.iter().any(|m| m == model)
 }
 pub fn available(c: &Connection, x: &V, tasks: &[V], actor: &str, model: &str) -> bool {
+    if x["for_model"].as_str().is_some_and(|m| m != model) {
+        return false;
+    }
     let Some(id) = x["run"].as_str() else {
         return true;
     };
@@ -745,6 +748,8 @@ fn queue(
                 file: vec![],
                 files: V::Null,
                 deliverables: vec![],
+                model: None,
+                continues: None,
             },
         },
     )
@@ -1192,8 +1197,7 @@ fn attempt(t: &V) -> V {
         "seconds":t["finished"].as_i64().zip(started).map(|(a, b)| a - b),
         "ref":slot.strip_prefix("explore:").and_then(|s| s.rsplit(':').next()),
         "status":match t["status"].as_str() { Some("active") => "running", Some("satisfied") => "done", _ => "queued" },
-        "model":t["owner"].as_str().unwrap_or("available agent"),"summary":t["result"],"result":t["result"],
-        "given":[],"left":[],"transcript":[]
+        "model":t["owner"].as_str().unwrap_or("available agent"),"summary":t["result"],"run":t["run"]
     })
 }
 /// Queues an audit of the write-up for any other agent. It does not change the run.
@@ -1276,8 +1280,12 @@ pub fn http(c: &Connection, method: &str, url: &url::Url, mut b: V) -> Result<V>
                 tasks
                     .iter()
                     .filter(|t| t["run"] == *id && t["status"] == s)
-                    .map(attempt)
-                    .collect::<Vec<_>>()
+                    .map(|t| {
+                        let mut a = attempt(t);
+                        a["tail"] = record::tail(c, t)?;
+                        Ok(a)
+                    })
+                    .collect::<Result<Vec<_>>>()
             };
             let events = history(c, id)?
                 .into_iter()
@@ -1285,7 +1293,7 @@ pub fn http(c: &Connection, method: &str, url: &url::Url, mut b: V) -> Result<V>
                 .collect::<Vec<_>>();
             let limits = tree::limits(&r["limits"]);
             Ok(
-                json!({"run":r,"goals":r["goals"],"root":"g1","strategies":r["strategies"],"models":models(c)?,"limits":limits,"events":events,"now":now(),"running":by_status("active"),"pending":by_status("queued")}),
+                json!({"run":r,"goals":r["goals"],"root":"g1","strategies":r["strategies"],"models":models(c)?,"limits":limits,"events":events,"now":now(),"running":by_status("active")?,"pending":by_status("queued")?}),
             )
         }
         _ => bail!("unknown run operation"),

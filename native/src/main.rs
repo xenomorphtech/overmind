@@ -5,6 +5,7 @@ mod db;
 mod frontier;
 mod lean;
 mod profile;
+mod record;
 mod roles;
 mod runs;
 mod scheduler;
@@ -77,6 +78,15 @@ enum Command {
         #[arg(long)]
         out_dir: Option<PathBuf>,
     },
+    /// Print what workers produced on a request, including earlier attempts
+    Log {
+        id: String,
+        /// Keep printing until the request is finished
+        #[arg(long)]
+        follow: bool,
+    },
+    /// Record standard input as live output of a request you claimed
+    Record { id: String },
     /// Process leased work with Astra, Gemini (agy) or an HTTP provider
     Worker {
         #[arg(long)]
@@ -265,6 +275,17 @@ enum Action {
         provider: Option<String>,
     },
     /// Release the slot, optionally reporting the tokens used
+    #[command(skip)]
+    Record {
+        id: String,
+        events: Vec<V>,
+    },
+    #[command(skip)]
+    Log {
+        id: String,
+        #[serde(default)]
+        after: i64,
+    },
     Release {
         id: String,
         #[arg(long, default_value_t = 0)]
@@ -312,6 +333,14 @@ enum Work {
         )]
         #[serde(default)]
         deliverables: Vec<String>,
+        /// Only agents bound to this model may claim the request
+        #[arg(long)]
+        #[serde(default)]
+        model: Option<String>,
+        /// Follow up on a finished request, with its conversation and files as input
+        #[arg(long, value_name = "ID")]
+        #[serde(default)]
+        continues: Option<String>,
     },
     Claim {
         id: Option<String>,
@@ -338,6 +367,10 @@ enum Work {
         files: V,
     },
     Yield {
+        id: String,
+    },
+    /// Stop a request that is not part of a run (creator or operator)
+    Cancel {
         id: String,
     },
 }
@@ -559,6 +592,11 @@ fn main() -> Result<()> {
                 }
                 println!("{out}");
                 return Ok(());
+            }
+            match &args {
+                Command::Log { id, follow } => return record::print(&profile, id, *follow),
+                Command::Record { id } => return record::pipe(&profile, id),
+                _ => {}
             }
             if let Command::Export { dir } = &args {
                 return export(&profile, dir);

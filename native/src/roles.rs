@@ -103,6 +103,15 @@ pub fn for_task(kind: &str, input: &V) -> String {
     instructions(kind, requirement, tree::formal(input).is_some())
 }
 
+/// Added for requests that continue an earlier one.
+pub fn conversation(item: &V) -> &'static str {
+    if item["input"]["conversation"].is_array() {
+        "This is a follow-up. input.conversation holds the earlier exchange, oldest first. Answer the new request. "
+    } else {
+        ""
+    }
+}
+
 /// Marks a mistake in the submitted text, as opposed to a lease or service failure.
 pub const INVALID: &str = "invalid result: ";
 
@@ -111,7 +120,10 @@ pub fn verdict<'a>(text: &'a str, allowed: &[&'static str]) -> Option<(&'static 
     let text = text.trim();
     let (word, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
     let word = word.trim_matches(['*', ':', '.']);
-    allowed.iter().find(|w| **w == word).map(|w| (*w, rest.trim()))
+    allowed
+        .iter()
+        .find(|w| **w == word)
+        .map(|w| (*w, rest.trim()))
 }
 
 fn object(text: &str) -> Result<V> {
@@ -217,7 +229,10 @@ mod tests {
     fn verdicts() {
         let words = ["ACCEPT", "REJECT"];
         assert_eq!(verdict(" ACCEPT: fine", &words), Some(("ACCEPT", "fine")));
-        assert_eq!(verdict("**REJECT** gap\nx", &words), Some(("REJECT", "gap\nx")));
+        assert_eq!(
+            verdict("**REJECT** gap\nx", &words),
+            Some(("REJECT", "gap\nx"))
+        );
         assert_eq!(verdict("ACCEPT", &words), Some(("ACCEPT", "")));
         assert_eq!(verdict("ACCEPTED it", &words), None);
         assert_eq!(verdict("", &words), None);

@@ -76,6 +76,8 @@ worker --once
 kill "$builder"; wait "$builder" || true; builder=
 "$bin" result R001 --out-dir got | jq -e '.status=="satisfied" and .result=="solved"'
 [[ $(<got/out.txt) == delivered ]]
+"$bin" log R001 >log
+grep -q -- '--- call request_implementation' log && grep -q -- '--- output result' log && grep -q '^solved' log
 "$bin" result R002 | jq -e --rawfile want in.txt '.result.summary=="checked" and .result.checks.python.exit==0 and .result.checks.python.output==$want'
 grep -q 'expected request ID' requests.jsonl
 grep -q 'Missing: out.txt' requests.jsonl

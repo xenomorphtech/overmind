@@ -60,6 +60,8 @@ struct State {
     auth: Option<auth::UiAuth>,
     conn: Mutex<Connection>,
     wake: mpsc::Sender<Wake>,
+    /// When each agent last called, and last asked for work.
+    seen: Mutex<BTreeMap<String, (i64, i64)>>,
 }
 impl State {
     fn session_valid(&self, req: &Request) -> bool {
@@ -137,6 +139,8 @@ impl State {
         if let Some(data) = certificate {
             tx.execute("INSERT INTO certificates VALUES(?,?,?)", data)?;
         }
+        // Output arrives every second and notifies nobody.
+        let recording = matches!(a, Action::Record { .. });
         let before = tx.total_changes();
         let mut peers = vec![];
         if matches!(a, Action::Whoami | Action::Send { .. }) {
@@ -157,7 +161,7 @@ impl State {
                 v = frontier::filtered(&tx, &p, v)?;
             }
         }
-        let changed = before != tx.total_changes();
+        let changed = before != tx.total_changes() && !recording;
         tx.commit()?;
         if changed {
             let _ = self.wake.send(Wake::Change);
@@ -216,6 +220,22 @@ impl State {
         }
         if path == "/api/agent" && method == "POST" {
             let action = serde_json::from_value(body)?;
+            // Asking for work or sending output shows that a worker is connected.
+            let works = matches!(
+                action,
+                Action::Record { .. }
+                    | Action::Work {
+                        command: Work::Claim { .. }
+                    }
+            );
+            {
+                let mut seen = self.seen.lock().unwrap();
+                let entry = seen.entry(actor.to_owned()).or_default();
+                entry.0 = now();
+                if works {
+                    entry.1 = now()
+                }
+            }
             if let Action::Wait { timeout, after } = action {
                 ensure!(timeout <= 60, "maximum timeout 60");
                 *park = Some(Waiter {
@@ -243,13 +263,45 @@ impl State {
                 }
                 Ok(v)
             }
-            ("GET", "/api/work") => scheduler::overview(&self.conn.lock().unwrap()),
-            ("GET", p) if p.starts_with("/api/work/") => self.process(
-                actor,
-                Action::Show {
-                    id: p[10..].into(),
-                },
-            ),
+            ("GET", "/api/work") => {
+                let db = self.conn.lock().unwrap();
+                let mut v = scheduler::overview(&db)?;
+                let seen = self.seen.lock().unwrap();
+                let mut agents = vec![];
+                for m in tree::list(&access::settings(&db)?) {
+                    for a in tree::list(&m["agents"]) {
+                        let (last, asked) = seen
+                            .get(a.as_str().unwrap_or_default())
+                            .copied()
+                            .unwrap_or_default();
+                        agents.push(json!({"name":a,"model":m["model"],"seen":last,"waiting":asked > now() - 20}));
+                    }
+                }
+                v["agents"] = json!(agents);
+                v["now"] = json!(now());
+                Ok(v)
+            }
+            ("GET", p) if p.starts_with("/api/work/") && p.ends_with("/log") => {
+                let after = url
+                    .query_pairs()
+                    .find(|(k, _)| k == "after")
+                    .and_then(|(_, v)| v.parse().ok())
+                    .unwrap_or(0);
+                let id = p[10..p.len() - 4].into();
+                self.process(actor, Action::Log { id, after })
+            }
+            ("POST", p) if p.starts_with("/api/work/") && p.ends_with("/cancel") => {
+                let id = p[10..p.len() - 7].into();
+                self.process(
+                    actor,
+                    Action::Work {
+                        command: Work::Cancel { id },
+                    },
+                )
+            }
+            ("GET", p) if p.starts_with("/api/work/") => {
+                self.process(actor, Action::Show { id: p[10..].into() })
+            }
             ("POST", "/api/work") => self.process(
                 actor,
                 Action::Work {
@@ -263,10 +315,12 @@ impl State {
                         depends_on: vec![],
                         frontier: None,
                         prompt: None,
-                        prompt_body: None,
+                        prompt_body: body["prompt"].as_str().map(str::to_owned),
                         file: vec![],
-                        files: V::Null,
+                        files: body["files"].clone(),
                         deliverables: vec![],
+                        model: body["model"].as_str().map(str::to_owned),
+                        continues: body["continues"].as_str().map(str::to_owned),
                     },
                 },
             ),
@@ -610,6 +664,7 @@ pub fn serve(dir: PathBuf) -> Result<()> {
         auth: ui_auth,
         conn: Mutex::new(conn),
         wake,
+        seen: Mutex::default(),
     });
     let server = Arc::new(
         Server::http(format!("127.0.0.1:{}", cfg["port"])).map_err(|e| anyhow::anyhow!("{e}"))?,

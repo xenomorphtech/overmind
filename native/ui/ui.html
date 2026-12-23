@@ -145,28 +145,59 @@ footer:not(.busy) { height: 170px; } footer.closed { height: auto !important; } 
 .tcard .l1 .time { margin-left: auto; font-variant-numeric: tabular-nums; font-weight: 650; }
 .tcard .l2 { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tcard .l2 b { color: var(--ink); font-weight: 600; }
-.tcard .l3 { display: flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
-.tcard .plus { color: var(--accent); font-weight: 650; }
-.tcard[data-phase="tool"], .tcard[data-phase="lean"] { border-left-color: var(--warn); }
 .spin { width: 11px; height: 11px; border-radius: 50%; border: 2px solid var(--accent-bg); border-top-color: var(--accent);
   animation: spin .9s linear infinite; flex: none; }
-[data-phase="tool"] .spin, [data-phase="lean"] .spin { border-color: var(--warn-bg); border-top-color: var(--warn); animation-duration: 1.8s; }
-[data-phase="starting"] .spin, [data-phase="finishing"] .spin { animation-duration: 2.4s; }
 @keyframes spin { to { transform: rotate(360deg); } }
-.spark { flex: none; }
-.spark rect { fill: var(--accent); opacity: .75; }
-.flowbar { height: 3px; border-radius: 2px; background: var(--sunken); overflow: hidden; }
-.flowbar i { display: block; height: 100%; width: 40%; border-radius: 2px; background: var(--accent); opacity: 0; }
-.flow .flowbar i { opacity: 1; animation: flow 1.1s linear infinite; }
-@keyframes flow { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
-@media (prefers-reduced-motion: reduce) { .spin, .flow .flowbar i { animation: none; } .flow .flowbar i { width: 100%; } }
-.streambox { font-family: var(--mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--sunken);
-  border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; height: 150px; overflow: auto; }
-.tl { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; align-items: center; font-size: 12.5px; font-variant-numeric: tabular-nums; }
-.tl .bars { display: flex; align-items: center; gap: 2px; }
-.tl .bars i { display: inline-block; height: 9px; border-radius: 2px; min-width: 2px; background: var(--accent); }
-.tl .bars i.tool { background: var(--warn); }
-.tl .bars span { margin-left: 6px; color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
+.log { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; font-size: 14px; }
+.log > * { min-width: 0; }
+.log .said { white-space: pre-wrap; overflow-wrap: anywhere; }
+.log .thinking { color: var(--muted); font-size: 13px; border-left: 2px solid var(--line); padding-left: 10px; }
+.log pre { margin: 4px 0; font: 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 380px; overflow: auto;
+  background: var(--sunken); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
+.log .said pre { max-height: none; }
+.log code { font: 12.5px var(--mono); background: var(--sunken); border-radius: 4px; padding: 1px 4px; }
+.log summary { color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.log summary b { color: var(--ink); font-weight: 600; font-family: var(--mono); font-size: 12.5px; }
+.log .attempt { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12.5px; border-top: 1px solid var(--line); padding-top: 10px; }
+.log .attempt:first-child { border: 0; padding: 0; }
+.log .errors { color: var(--bad); white-space: pre-wrap; overflow-wrap: anywhere; }
+.log .minor { color: var(--muted); font-size: 12.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.log.brief .detail { display: none; }
+#sessions { display: grid; grid-template-columns: 290px minmax(0, 1fr); height: 100%; background: var(--surface); }
+#sessions[hidden] { display: none; }
+#ses-side { display: flex; flex-direction: column; min-height: 0; background: var(--bg); border-right: 1px solid var(--line); }
+#ses-side > button { margin: 12px; }
+#ses-list { overflow: auto; min-height: 0; flex: 1; }
+#ses-list button { display: grid; gap: 3px; width: 100%; text-align: left; border: 0; border-radius: 0; background: none; padding: 9px 14px; }
+#ses-list button:hover { background: var(--sunken); }
+#ses-list button[aria-current] { background: var(--accent-bg); }
+#ses-list b { font-weight: 550; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#ses-list button > span { color: var(--muted); font-size: 12px; }
+#ses-main { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; min-width: 0; min-height: 0; }
+#ses-bar { display: flex; align-items: center; gap: 8px; padding: 8px 20px; border-bottom: 1px solid var(--line); min-width: 0; }
+#ses-bar h2 { font-size: 14px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#ses-bar button, #ses-bar label, #ses-bar .chip { flex: none; }
+#ses-scroll { overflow: auto; padding: 18px 20px; }
+#ses-body, #ses-form > * { max-width: 860px; margin-inline: auto; }
+#ses-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+#ses-body .asked { justify-self: end; max-width: 85%; background: var(--accent-bg); border-radius: 12px; padding: 9px 14px;
+  white-space: pre-wrap; overflow-wrap: anywhere; max-height: 420px; overflow: auto; }
+#ses-form { border-top: 1px solid var(--line); padding: 10px 20px 14px; }
+#ses-form textarea { display: block; font-family: var(--sans); font-size: 14px; max-height: 40vh; }
+#ses-tools { display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; font-size: 13px; }
+#ses-tools select { max-width: 240px; }
+#ses-files { display: flex; gap: 6px; flex-wrap: wrap; flex: 1; }
+#ses-note { font-size: 13px; color: var(--warn); margin-bottom: 8px; }
+#ses-note:empty { display: none; }
+#ses-error { color: var(--bad); font-size: 13px; }
+#workboard.sessions { padding: 0; overflow: hidden; }
+@media (max-width: 800px) {
+  #sessions { grid-template-columns: minmax(0, 1fr); grid-template-rows: 150px minmax(0, 1fr); }
+  #ses-side { border-right: 0; border-bottom: 1px solid var(--line); }
+  #ses-side > button { margin: 6px 12px; }
+  #ses-bar, #ses-scroll, #ses-form { padding-inline: 12px; }
+}
 #events { overflow-y: auto; flex: 1; padding: 6px 14px; font-family: var(--mono); font-size: 12px; }
 #events div { white-space: pre-wrap; overflow-wrap: anywhere; }
 #events .t { color: var(--muted); }
@@ -212,9 +243,6 @@ dialog .hint { color: var(--muted); font-size: 12.5px; font-weight: 400; }
 dialog .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 dialog .err { color: var(--bad); margin-top: 8px; min-height: 1.2em; }
 .sub { border: 1px solid var(--line); border-radius: 6px; padding: 8px; margin-bottom: 6px; }
-.turn { border-top: 1px solid var(--line); padding: 8px 0; }
-.turn .who { font-size: 11.5px; font-weight: 650; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
-.files { display: flex; gap: 6px; flex-wrap: wrap; }
 #catalog { width:min(1220px,96vw); height:90vh; padding:0; }
 #catalog[open] { display:grid; grid-template-rows:auto auto auto 1fr; overflow:hidden; }
 .catbar { display:flex; align-items:center; gap:8px; padding:12px 16px; flex-wrap:wrap; border-bottom:1px solid var(--line); }
@@ -378,7 +406,7 @@ dialog label[hidden] {display:none}
 <body>
 <header>
   <h1>Overmind</h1>
-  <nav aria-label="Views"><button id="nav-overview">Overview</button><button id="nav-frontiers">Frontiers</button></nav>
+  <nav aria-label="Views"><button id="nav-overview">Overview</button><button id="nav-sessions">Sessions</button><button id="nav-frontiers">Frontiers</button></nav>
   <select id="runs" aria-label="Open a run"></select>
   <span class="spacer"></span>
   <button id="b-catalog" class="quiet">Catalogs</button>
@@ -400,6 +428,26 @@ dialog label[hidden] {display:none}
 
 <main id="workboard">
   <div id="work-error" role="alert"></div>
+  <section id="sessions" aria-label="Sessions" hidden>
+    <div id="ses-side"><button class="primary" id="ses-new">New session</button><div id="ses-list"></div></div>
+    <div id="ses-main">
+      <div id="ses-bar"><h2 id="ses-title"></h2><span id="ses-state"></span>
+        <label class="muted"><input type="checkbox" id="ses-detail" checked> Steps</label>
+        <button id="ses-info">Details</button><button id="ses-stop" class="danger">Stop</button></div>
+      <div id="ses-scroll"><div id="ses-body"></div></div>
+      <form id="ses-form">
+        <div id="ses-note"></div>
+        <textarea id="ses-text" rows="3" aria-label="Message" placeholder="Describe a task. Enter sends, Shift+Enter adds a line."></textarea>
+        <div id="ses-tools">
+          <select id="ses-model" aria-label="Model"></select>
+          <button type="button" id="ses-attach">Attach text files</button><input type="file" id="ses-pick" multiple hidden>
+          <span id="ses-files"></span>
+          <button class="primary" id="ses-send">Send</button>
+        </div>
+        <div id="ses-error" role="alert"></div>
+      </form>
+    </div>
+  </section>
   <section id="frontier-page" hidden>
     <div class="frontier-tools">
       <h2>Research frontiers <span class="chip" id="frontier-total"></span></h2>
@@ -632,7 +680,7 @@ if (NATIVE) {
 document.getElementById("f-out").hidden = !"__AUTH__";
 const $ = (id) => document.getElementById(id);
 const S = { rid: null, snap: null, sel: null, seq: 0, view: { x: 30, y: 30, k: 1 }, treeKey: "", detailKey: "", fitted: false, attempts: null,
-  skew: 0, rates: {}, last: {}, liveTimer: null };
+  skew: 0, work: null };
 
 function tagList(text) {
   return [...new Set(text.split(",").map(s=>s.trim().toLowerCase()).filter(Boolean))];
@@ -676,50 +724,16 @@ const tok = (n) => n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e4 ? Math.round
 setInterval(() => document.querySelectorAll("[data-tick]").forEach((n) => { n.textContent = dur(nowS() - +n.dataset.tick); }), 250);
 
 /* ---------- live task cards ---------- */
-const streamTokens = (L) => Math.round(Object.values((L && L.stream) || {}).reduce((a, b) => a + b, 0) / 4);
-function phaseText(a) {
-  const L = a.live || {};
-  if (L.phase === "model") {
-    const what = { reasoning: "model thinking", text: "model writing", tool: "model composing a tool call" }[L.tail_kind] || "waiting for the model";
-    return [`turn ${L.step}/${L.max_steps}`, what];
-  }
-  if (L.phase === "tool") return [`turn ${L.step}/${L.max_steps}`, `running ${L.tool.name}` + (L.tool.arg ? ": " + L.tool.arg : "")];
-  if (L.phase === "waiting_provider") return ["waiting", "provider capacity or rate limit"];
-  if (L.phase === "waiting_compute") return ["waiting", "compute capacity"];
-  if (L.phase === "planning") return ["planning", "Antigravity"];
-  if (L.phase === "lean") return ["checking", "Lean kernel check of the submitted proof"];
-  if (L.phase === "finishing") return ["finishing", "saving the workspace"];
-  return ["working", "claimed by the agent"];
-}
-function sparkline(rates) {
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"), W = 64, H = 16, n = 32, max = Math.max(20, ...rates);
-  svg.setAttribute("class", "spark"); svg.setAttribute("width", W); svg.setAttribute("height", H); svg.setAttribute("aria-hidden", "true");
-  rates.slice(-n).forEach((r, i, arr) => {
-    const h = Math.max(1, Math.round((r / max) * H)), bar = document.createElementNS(svg.namespaceURI, "rect");
-    bar.setAttribute("x", (n - arr.length + i) * 2); bar.setAttribute("y", H - h); bar.setAttribute("width", 1.5); bar.setAttribute("height", h);
-    svg.append(bar);
-  });
-  return svg;
-}
+const TAIL = { thinking: "Thinking", text: "Writing", call: "Calling", output: "Got result from", error: "Error", notice: "Note" };
+const tailText = (t) => !t ? "Waiting for output" : (TAIL[t.kind] || "Starting") + (t.name ? " " + t.name : "")
+  + (["thinking", "text", "error", "notice"].includes(t.kind) ? ": " + t.text.replace(/\s+/g, " ").slice(-90) : "");
 function makeCard(a) {
   const r = {};
-  const root = el("button.tcard", { onclick: () => { select(a.node); liveView(a.id); } },
+  const root = el("button.tcard", { onclick: () => { select(a.node); viewAttempt(a.id); } },
     el("span.l1", {}, el("span.spin"), el("b", { text: a.model }), el("span", { text: KIND[a.kind] }), el("span.time", { "data-tick": a.started, title: "time since the task started" })),
     el("span.l2", {text: a.title}),
-    r.l2 = el("span.l2"),
-    el("span.l3", {}, r.spark = el("span"), r.out = el("span"), r.plus = el("span.plus"), r.in = el("span.muted")),
-    el("span.flowbar", {}, el("i")));
-  return { root, update(t) {
-    const L = t.live || {}, [turn, what] = phaseText(t), est = streamTokens(L);
-    root.dataset.phase = L.phase || "starting";
-    root.classList.toggle("flow", L.phase === "model" && (S.rates[t.id] || []).slice(-2).some((x) => x > 0));
-    root.title = (t.title || "") + "\n" + what + (t.last_step ? "\nlast tool call: " + t.last_step : "");
-    r.l2.replaceChildren(el("b", { text: turn }), " · " + what + " · ", el("span", { "data-tick": L.since || t.started }));
-    r.spark.replaceChildren(sparkline(S.rates[t.id] || []));
-    r.out.textContent = tok(L.tok_out || 0) + " out";
-    r.plus.textContent = L.phase === "model" && est ? "+≈" + tok(est) + " streaming" : "";
-    r.in.textContent = tok(L.tok_in || 0) + " in";
-  } };
+    r.l2 = el("span.l2"));
+  return { root, update(t) { r.l2.textContent = root.title = tailText(t.tail); } };
 }
 function reconcile(box, tasks) {
   const cards = box._cards || (box._cards = new Map());
@@ -729,18 +743,6 @@ function reconcile(box, tasks) {
     cards.get(t.id).update(t);
   }
 }
-function sampleRates(snap) {
-  const seen = new Set();
-  for (const a of snap.running) {
-    seen.add(a.id);
-    const total = ((a.live || {}).tok_out || 0) + streamTokens(a.live), prev = S.last[a.id];
-    S.last[a.id] = { t: snap.now, v: total };
-    if (prev && snap.now > prev.t) (S.rates[a.id] || (S.rates[a.id] = [])).push(Math.max(0, (total - prev.v) / (snap.now - prev.t)));
-    if ((S.rates[a.id] || []).length > 64) S.rates[a.id].shift();
-  }
-  for (const id of Object.keys(S.last)) if (!seen.has(id)) { delete S.last[id]; delete S.rates[id]; }
-}
-
 /* ---------- state of a node, as shown ---------- */
 const KIND = { prove: "proving", plan: "orchestrating", explore: "exploring", verify: "under review", glue: "glue under review", critique: "being critiqued" };
 function busyOn(id) { return (S.snap.running || []).filter((a) => a.node === id); }
@@ -982,7 +984,7 @@ function drawDetail() {
   else if (!S.attempts.length) out.push(el("p.muted", { text: "No task has run here yet." }));
   else out.push(el("ul.plain", {}, S.attempts.map((a) => el("li", {}, el("button.task", { onclick: () => viewAttempt(a.id) },
     el("span.row", {}, el("span.chip." + (a.status === "done" ? "proved" : a.status === "running" ? "running" : a.status === "failed" ? "rejected" : ""), { text: a.status }),
-      el("b", { text: a.kind === "plan" ? "orchestrate" : a.kind }), el("span", { text: a.model + (a.effort ? " · " + a.effort : "") }), el("span.muted.grow", { text: (a.steps != null ? a.steps + " steps · " : "") + (a.seconds != null ? Math.round(a.seconds) + "s" : "") }),
+      el("b", { text: a.kind === "plan" ? "orchestrate" : a.kind }), el("span", { text: a.model + (a.effort ? " · " + a.effort : "") }), el("span.muted.grow", { text: (a.seconds != null ? Math.round(a.seconds) + "s" : "") }),
       el("span.muted", { text: clock(a.started) })),
     el("span.sum", { text: a.summary || (a.status === "running" ? "in progress" : "") }))))));
   d.replaceChildren(...out.filter(Boolean));
@@ -1005,11 +1007,10 @@ function drawHeader() {
   $("legend-success").textContent = r.requirement === "empirical" ? "✓ accepted" : "✓ proved";
   $("runchip").className = "chip " + ({ proved: "proved", refuted: "refuted", failed: "rejected", working: "working" }[state] || "");
   $("runchip").textContent = { new: "not started", running: "interrupted", paused: "paused", failed: "failed: options exhausted", working: "working" }[state] || state;
-  const run = S.snap.running || [], li = run.reduce((n, a) => n + ((a.live || {}).tok_in || 0), 0),
-    lo = run.reduce((n, a) => n + ((a.live || {}).tok_out || 0) + streamTokens(a.live), 0);
+  const run = S.snap.running || [];
   if (state === "proved" && r.requirement === "empirical") $("runchip").textContent = "accepted";
   $("stats").textContent = `${r.requirement} · ${r.jobs} tasks done` + (run.length ? ` · ${run.length} running` : "")
-    + ` · ${tok(r.tokens.input + li)} in / ${tok(r.tokens.output + lo)} out tokens`;
+    + ` · ${tok(r.tokens.input)} in / ${tok(r.tokens.output)} out tokens`;
   const settled = r.status === "proved" || r.status === "refuted";
   $("b-start").hidden = live || settled;
   $("b-start").textContent = r.status === "new" ? "Start" : "Resume";
@@ -1053,27 +1054,33 @@ async function loadRuns(pick) {
   sel.replaceChildren(el("option", {value:"", text:choices.length ? "Open a run…" : "No runs yet"}), ...choices);
   const [hashRun, hashTask] = location.hash.slice(1).split("/");
   const want = pick || S.rid || hashRun;
-  if (want === "frontiers") {
-    if ($("frontier-page").hidden || S.rid) showWork(true);
+  if (want === "sessions") {
+    if ($("sessions").hidden || S.rid) { showWork("sessions"); await refreshWork(true); openSession(hashTask); }
+  } else if (want === "frontiers") {
+    if ($("frontier-page").hidden || S.rid) showWork("frontiers");
   } else if (want && runs.some(r => r.id === want)) {
     sel.value = want;
     if (want !== S.rid) { S.openTask = hashTask; openRun(want); }
   } else if (S.rid || !document.body.classList.contains("overview")) showWork();
 }
 function markView(id) {
-  for (const name of ["nav-overview", "nav-frontiers"])
+  for (const name of ["nav-overview", "nav-sessions", "nav-frontiers"])
     if (name === id) $(name).setAttribute("aria-current", "page"); else $(name).removeAttribute("aria-current");
 }
 $("nav-overview").onclick = () => showWork();
-$("nav-frontiers").onclick = () => showWork(true);
-function showWork(full = false) {
+$("nav-frontiers").onclick = () => showWork("frontiers");
+$("nav-sessions").onclick = () => openSession(Ses.id);
+function showWork(page = "overview") {
+  const full = page === "frontiers";
   S.rid = null; S.snap = null;
-  history.replaceState(null, "", location.pathname + location.search + (full ? "#frontiers" : ""));
+  history.replaceState(null, "", location.pathname + location.search + (page === "overview" ? "" : "#" + page));
   document.body.classList.add("overview");
   $("runs").value = "";
-  markView(full ? "nav-frontiers" : "nav-overview");
+  markView("nav-" + page);
   $("frontier-page").hidden = !full;
-  $("workboard").classList.toggle("full",full);
+  $("sessions").hidden = page !== "sessions";
+  $("workboard").classList.toggle("full",page !== "overview");
+  $("workboard").classList.toggle("sessions",page === "sessions");
   $("workboard").scrollTop = 0;
   if (full) renderFrontierTable();
   refreshWork();
@@ -1148,7 +1155,7 @@ function renderFrontierTable() {
   }));
 }
 $("frontier-query").oninput = $("frontier-filter").onchange = $("frontier-order").onchange = renderFrontierTable;
-$("frontier-full").onclick = () => showWork(true);
+$("frontier-full").onclick = () => showWork("frontiers");
 $("frontier-create").onclick = () => $("new-frontier").click();
 function renderFrontiers(boards) {
   const shown = boards.slice(0, 6);
@@ -1333,6 +1340,7 @@ async function openWork(item) {
     el("div", {style: "display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:12px"},
       ...metaChips,
       el("span", {style: "margin-left:auto"}),
+      el("button", {text: "Output", onclick: () => { if (x.run) return viewAttempt(x.id); $("d-view").close(); openSession(x.id); }}),
       el("button", {text: "Refresh", onclick: () => openWork(x.id)})),
     el("dl.kv", {}, ...kv),
   ];
@@ -1382,14 +1390,18 @@ async function openWork(item) {
 }
 
 let boardBusy = false, boardKey = "";
-async function refreshWork() {
-  if (boardBusy || S.rid || document.hidden) return;
+async function refreshWork(force) {
+  while (force && boardBusy) await new Promise((r) => setTimeout(r, 50));
+  if (boardBusy || S.rid || (document.hidden && !force)) return;
   boardBusy = true;
   try {
     const d = await api("/work");
     $("work-error").textContent = "";
-    const key = JSON.stringify(d);
+    if (d.now) S.skew = d.now - Date.now() / 1000;
+    const key = JSON.stringify({...d, now: 0, agents: (d.agents || []).map((a) => [a.name, a.model, a.waiting])});
     if (key === boardKey) return;
+    S.work = d;
+    drawSessions();
     $("frontier-panel").hidden = !d.frontiers;
     const nextFrontiers = JSON.stringify(d.frontiers);
     if (nextFrontiers !== frontierKey) {
@@ -1412,8 +1424,9 @@ async function refreshWork() {
     $("stream-count").textContent = d.streams.length;
     $("workstreams").replaceChildren(...(d.streams.length ? d.streams.map(w=>
       el("div.row",{},el("span.key",{text:w.request || ""}),
-         el("div.grow",{},w.run || !w.request ? link(w.run,w.title) : el("button.link.title",{text:w.title,title:w.title,onclick:()=>openWork(w.request)}),
-         el("div.subtitle",{},el("span",{text:w.model}),w.kind!=="research" && el("span",{text:w.kind}))),
+         el("div.grow",{},w.run || !w.request ? link(w.run,w.title) : el("button.link.title",{text:w.title,title:w.title,onclick:()=>openSession(w.request)}),
+         el("div.subtitle",{},el("span",{text:w.model}),el("span.grow",{style:"flex-basis:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap",text:tailText(w.tail)}),
+           w.run && w.request && el("button.link",{text:"Watch",onclick:()=>viewAttempt(w.request)}))),
          el("span.chip"+(phaseClass[w.phase]||""),{text:phases[w.phase] || w.phase}),
          w.started ? el("span.time",{"data-tick":w.started}) : el("span.time"))) : [el("div.row.muted",{text:"No open workstreams."})]));
     const byRequest = new Map(d.streams.map(w=>[w.request,w]));
@@ -1424,7 +1437,7 @@ async function refreshWork() {
         el("div.grow",{}, link(w.run,w.title), el("div.subtitle",{},w.request && el("span.mono",{text:w.request}),el("span",{text:w.model}))),
         el("span.time",{"data-tick":w.started}))),
       idle > 0 && el("div.row.muted",{text:idle + (idle===1 ? " slot" : " slots") + " idle"}));
-    const pending = d.items.filter(x=>x.status!=="satisfied" && !byRequest.has(x.id)), completed = d.items.filter(x=>x.status==="satisfied");
+    const pending = d.items.filter(x=>!["satisfied","cancelled"].includes(x.status) && !byRequest.has(x.id)), completed = d.items.filter(x=>["satisfied","cancelled"].includes(x.status));
     const waiting = pending.filter(x=>x.status==="queued").length;
     $("transmission").textContent = active.length===d.capacity ? "Every mind is occupied. Excellent."
       : d.streams.length ? "The swarm is thinking."
@@ -1436,7 +1449,7 @@ async function refreshWork() {
     const row = x => {
       const meta = [x.owner, x.demand ? "requested by " + x.demand : null].filter(Boolean).join(" · ");
       return el("div.row",{}, el("button.link.key",{text:x.id, onclick:()=>openWork(x)}),
-        el("div.grow",{},x.run ? link(x.run,x.title) : el("button.link.title",{text:x.title,title:x.title,onclick:()=>openWork(x)}),
+        el("div.grow",{},x.run ? link(x.run,x.title) : el("button.link.title",{text:x.title,title:x.title,onclick:()=>openSession(x.id)}),
           !!(meta || (x.tags || []).length) && el("div.subtitle",{}, meta && el("span",{text:meta}), (x.tags || []).map(t => el("span.chip.tag", {text: t})))),
         ["high","critical"].includes(x.priority) && priorityChip(x),
         el("span.chip" + ({satisfied:".proved",failed:".refuted",waiting:".pending"}[x.status] || ""),{text:x.status}));
@@ -1508,7 +1521,7 @@ function openRun(rid) {
   document.body.classList.remove("overview");
   markView();
   S.rid = rid; S.snap = null; S.sel = null; S.seq = 0; S.treeKey = ""; S.detailKey = ""; S.fitted = false; S.attempts = null;
-  S.rates = {}; S.last = {}; reconcile($("running"), []); $("queues").hidden = true; $("runcount").textContent = "";
+  reconcile($("running"), []); $("queues").hidden = true; $("runcount").textContent = "";
   location.hash = rid;
   $("events").replaceChildren(); $("nodes").replaceChildren(); $("edges").replaceChildren(); $("detail").replaceChildren();
   poll();
@@ -1525,7 +1538,6 @@ async function poll() {
     S.snap = snap;
     S.skew = snap.now - Date.now() / 1000;
     S.polled = Date.now();
-    sampleRates(snap);
     $("banner").hidden = true;
     const key = JSON.stringify([snap.goals.map((g) => [g.id, g.status, g.pn, g.trust, g.difficulty, !!g.candidate, g.strategies, g.statement]),
       snap.strategies.map((s) => [s.id, s.status, s.glue_status, s.subgoals]), snap.running.map((a) => [a.node, a.kind, a.model])]);
@@ -1700,83 +1712,232 @@ $("b-report").onclick = async () => {
   try { const r = await api(`/runs/${S.rid}/report`); show([el("h2", { text: "Write-up (Markdown)" }), el("div.box", { style: "max-height:65vh", text: r.markdown })], r.markdown); }
   catch (e) { alert(e.message); }
 };
-function renderTurns(model, transcript) {
-  return transcript.map((t) => {
-    if (t.kind === "user") return el("div.turn", {}, el("div.who", { text: "task" }), el("div.text", { text: t.text }));
-    if (t.kind === "assistant") return el("div.turn", {}, el("div.who", { text: model }), t.text ? el("div.text", { text: t.text }) : null,
-      t.calls.map((c) => { const arg = c.arguments.command || c.arguments.content || JSON.stringify(c.arguments, null, 1);
-        return fold("→ " + c.name + " " + short(c.arguments.path || c.arguments.command || "", 90), arg, c.name === "shell" && arg.length < 600); }));
-    if (t.kind === "tool") return el("div.turn", {}, fold("← " + t.name + " result (" + t.output.length + " chars)", t.output, t.output.length < 500));
-    if (t.kind === "error") return el("div.turn", {}, el("div.who", { text: "error" }), el("div.text", { text: t.text }));
-    return null;
-  });
+/* ---------- recorded output ---------- */
+/* Formats an answer: fenced code, inline code and bold. Everything else stays as written. */
+function richText(text) {
+  const inline = (t) => t.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/).map((x, i) => i % 2 ? (x[0] === "`" ? el("code", { text: x.slice(1, -1) }) : el("b", { text: x.slice(2, -2) })) : x);
+  return text.split(/^```[^\n]*\n([\s\S]*?)(?:^```[ \t]*(?:\n|$)|$(?![\s\S]))/m).flatMap((x, i) => i % 2 ? [el("pre", { text: x.replace(/\n$/, "") })] : x.trim() ? inline(x.replace(/^\n+|\n+$/g, "")) : []);
 }
+const STREAM_STATE = { open: "running", finished: "finished", interrupted: "interrupted", yielded: "gave the task back", cancelled: "stopped" };
+/* Keeps a box in step with the recorded output of one request. Call the returned function to fetch more. */
+function outputLog(box, id) {
+  const parts = new Map(), heads = new Map();
+  let after = 0, busy = false, last = "";
+  const add = (e) => {
+    const key = e.stream + ":" + e.part;
+    let p = parts.get(key);
+    if (!p) {
+      p = { text: "", kind: e.kind };
+      const folded = (title, open) => { const pre = el("pre"); p.body = pre; p.name = el("b", { text: e.name || "" }); p.hint = el("span");
+        return el("details.detail", { open }, el("summary", {}, title, p.name, p.hint), pre); };
+      p.root = { system: () => folded("Instructions given to the model"), prompt: () => folded("Input given to the model"),
+        call: () => folded("→ ", true), output: () => folded("← "), log: () => folded("Client messages"),
+        thinking: () => p.body = el("div.said.thinking.detail"), text: () => p.body = el("div.said"),
+        error: () => p.body = el("div.errors"), usage: () => p.body = el("div.minor.detail"), notice: () => p.body = el("div.minor") }[e.kind]();
+      parts.set(key, p);
+      box.append(p.root);
+    }
+    p.text += e.text;
+    p.stale = true;
+  };
+  const draw = (p) => {
+    p.stale = false;
+    if (p.kind === "text" || p.kind === "thinking") p.body.replaceChildren(...richText(p.text));
+    else if (p.kind === "usage") { const u = JSON.parse(p.text); p.body.textContent = `${tok(u.input)} tokens in · ${tok(u.output)} out`; }
+    else if (p.kind === "call") {
+      let a = null; try { a = JSON.parse(p.text); } catch (_) {}
+      const main = a && (a.source || a.content);
+      p.body.textContent = main || p.text;
+      p.hint.textContent = " " + short(a ? Object.entries(a).filter(([k]) => k !== "source" && k !== "content").map(([k, v]) => k + ": " + (typeof v === "string" ? v : JSON.stringify(v))).join(", ") : "", 120);
+    } else { p.body.textContent = p.text; if (p.hint) p.hint.textContent = " · " + tok(p.text.length) + " characters"; }
+  };
+  return async () => {
+    if (busy) return null;
+    busy = true;
+    try {
+      let d;
+      do {
+        d = await api(`/work/${encodeURIComponent(id)}/log?after=${after}`);
+        const byId = new Map(d.streams.map((s) => [s.id, s]));
+        for (const e of d.events) {
+          if (!heads.has(e.stream)) {
+            const h = el("div.attempt"); heads.set(e.stream, h); box.append(h);
+          }
+          add(e);
+        }
+        for (const [sid, h] of heads) {
+          const x = byId.get(sid), n = d.streams.indexOf(x) + 1;
+          h.replaceChildren(el("b", { text: x.actor }), el("span", { text: x.model }), el("span", { text: (d.streams.length > 1 ? `attempt ${n} · ` : "") + (STREAM_STATE[x.status] || x.status) }),
+            el("span", { text: new Date(x.started * 1000).toLocaleString([], { hour12: false }) + (x.finished ? " · " + dur(x.finished - x.started) : "") }));
+        }
+        for (const e of d.events) if (e.kind === "text" && e.text.trim()) last = e.stream + ":" + e.part;
+        after = d.next;
+      } while (d.more && box.isConnected);
+      for (const p of parts.values()) if (p.stale) draw(p);
+      d.answer = last ? parts.get(last).text.trim() : "";
+      return d;
+    } finally { busy = false; }
+  };
+}
+/* One task of a run: everything its workers wrote, live while it runs. */
 async function viewAttempt(aid) {
   let a;
   try { a = await api("/attempts/" + aid); } catch (e) { return alert(e.message); }
-  if (a.status === "running" && a.live) return liveView(aid, a);
-  const fileBox = el("div");
-  const files = (which, list) => list.length ? el("div.files", {}, list.map((p) => el("button", { class: "mono", text: p, onclick: async () => {
-    try { const f = await api(`/attempts/${aid}/file?which=${which}&path=${encodeURIComponent(p)}`); fileBox.replaceChildren(el("h3", { text: p }), el("div.box", { text: f.text })); }
-    catch (e) { fileBox.replaceChildren(el("p.err", { text: e.message })); }
-  } }))) : el("span.muted", { text: "none" });
-  show([el("h2", { text: `${a.kind} by ${a.model} — ${a.status}` }),
-    el("div.muted", { text: `${a.id} · ${clock(a.started)}` + (a.steps != null ? ` · ${a.steps} steps · ${dur(a.seconds)} · ${tok(a.usage.input)} in / ${tok(a.usage.output)} out tokens` : "") }),
-    a.error ? el("div.box", { text: a.error }) : null,
-    a.result ? fold("Result", JSON.stringify(a.result, null, 2), true) : null,
-    a.lean_log ? fold("Lean kernel check: " + (a.lean_ok ? "passed" : "FAILED"), a.lean_log, !a.lean_ok) : null,
-    el("h3", { text: "Files it was given" }), files("given", a.given), el("h3", { text: "Files it left" }), files("left", a.left), fileBox,
-    el("h3", { text: "Transcript" }), a.transcript.length ? el("div", {}, renderTurns(a.model, a.transcript)) : el("p.muted", { text: "No transcript." })]);
+  const state = el("div.muted"), box = el("div.log"), end = el("div");
+  show([el("h2", { text: `${a.kind} · ${a.id}` }), el("p.text", { text: a.title }), state, el("h3", { text: "Output" }), box, end]);
+  const view = $("v-body"), pull = outputLog(box, aid);
+  let settled = false;
+  const step = async () => {
+    const stick = view.scrollHeight - view.scrollTop - view.clientHeight < 40;
+    const d = await pull();
+    if (!d || !box.isConnected) return;
+    state.replaceChildren(a.model + " · " + ({ satisfied: "finished", active: "running", queued: "waiting for an agent" }[d.status] || d.status) + " · started " + clock(a.started));
+    if (!box.childElementCount) box.replaceChildren();
+    if (["satisfied", "cancelled"].includes(d.status)) {
+      settled = true;
+      const x = await api("/attempts/" + aid), text = typeof x.summary === "string" ? x.summary : x.summary ? JSON.stringify(x.summary, null, 2) : "";
+      if (!d.streams.length) box.append(el("p.muted", { text: "No output was recorded. It finished before recording existed, or an outside agent did it without sending its output." }));
+      if (text && text.trim() !== d.answer) end.replaceChildren(fold("Submitted result", text, true));
+    } else if (!d.events.length && !d.streams.length) state.append(" · no output yet");
+    if (stick && !settled) view.scrollTop = view.scrollHeight;
+  };
+  const loop = async () => {
+    if (!box.isConnected || !$("d-view").open) return;
+    try { await step(); } catch (e) { state.textContent = e.message; }
+    if (!settled) setTimeout(loop, 1000);
+  };
+  loop();
 }
 
-/* A running task, refreshed every second: phase, timers, tokens, the text streaming in, turns so far. */
-async function liveView(aid, first) {
-  clearInterval(S.liveTimer);
-  let a = first;
-  if (!a) { try { a = await api("/attempts/" + aid); } catch (e) { return alert(e.message); } }
-  if (a.status !== "running" || !a.live) return viewAttempt(aid);
-  const r = {};
-  show([el("h2", {}, el("span.spin", { style: "display:inline-block;margin-right:8px" }), `${a.kind} by ${a.model} — running`),
-    el("dl.kv", {},
-      el("dt", { text: "Elapsed" }), el("dd", {}, el("b", { "data-tick": a.started })),
-      el("dt", { text: "Now" }), r.now = el("dd"),
-      el("dt", { text: "Tokens" }), r.tok = el("dd"),
-      el("dt", { text: "Given" }), el("dd.mono", { text: a.given.join("  ") || "nothing" })),
-    r.streamTitle = el("h3"), r.stream = el("div.streambox", { "aria-live": "off" }),
-    el("h3", { text: "Turns so far" }), r.turns = el("div.tl"),
-    el("h3", { text: "Transcript so far" }), r.script = el("div")]);
-  let entries = -1;
-  const paint = (x) => {
-    const L = x.live, [turn, what] = phaseText(x), est = streamTokens(L);
-    r.now.replaceChildren(el("b", { text: turn }), " · " + what + " · ", el("span", { "data-tick": L.since }));
-    r.tok.textContent = `${tok(L.tok_in)} in · ${tok(L.tok_out)} out` + (L.phase === "model" && est ? ` · +≈${tok(est)} streaming in this turn` : "");
-    const streaming = L.phase === "model";
-    r.streamTitle.textContent = !streaming ? (L.phase === "tool" ? "Tool running" : "Not streaming")
-      : { reasoning: "Streaming now: reasoning", text: "Streaming now: answer", tool: "Streaming now: tool call" }[L.tail_kind] || "Waiting for the first token";
-    const stick = r.stream.scrollHeight - r.stream.scrollTop - r.stream.clientHeight < 30;
-    r.stream.textContent = streaming ? (L.tail || "…") : L.phase === "tool" ? `${L.tool.name}  ${L.tool.arg || ""}` : "";
-    if (stick) r.stream.scrollTop = r.stream.scrollHeight;
-    const rows = L.turns.map((t) => ({ label: "turn " + t.step, model: t.model_s, tools: t.tools, note: `${tok(t.in)} in / ${tok(t.out)} out` }));
-    if (L.phase === "model") rows.push({ label: "turn " + L.step, model: x.now - L.since, tools: [], note: "in progress" });
-    else if (L.phase === "tool" && rows.length) rows[rows.length - 1].tools = rows[rows.length - 1].tools.concat([{ name: L.tool.name, s: x.now - L.since }]);
-    const max = Math.max(1, ...rows.map((t) => t.model + t.tools.reduce((s2, u) => s2 + u.s, 0)));
-    r.turns.replaceChildren(...rows.flatMap((t) => [el("span.muted", { text: t.label }),
-      el("span.bars", {}, el("i", { style: `width:${Math.max(2, (t.model / max) * 300)}px`, title: "model " + dur(t.model) }),
-        t.tools.map((u) => el("i.tool", { style: `width:${Math.max(2, (u.s / max) * 300)}px`, title: `${u.name} ${dur(u.s)}` })),
-        el("span", { text: `model ${dur(t.model)}` + (t.tools.length ? " · tools " + dur(t.tools.reduce((s2, u) => s2 + u.s, 0)) : "") + " · " + t.note }))]));
-    if (x.transcript.length !== entries) { entries = x.transcript.length; r.script.replaceChildren(...(entries ? renderTurns(x.model, x.transcript) : [el("p.muted", { text: "Nothing yet." })])); }
-  };
-  paint(a);
-  S.liveTimer = setInterval(async () => {
-    if (!$("d-view").open) return clearInterval(S.liveTimer);
-    try {
-      const x = await api("/attempts/" + aid);
-      if (x.status !== "running" || !x.live) { clearInterval(S.liveTimer); return viewAttempt(aid); }
-      paint(x);
-    } catch (e) { /* keep the last view; the poll banner reports connection loss */ }
-  }, 1000);
+/* ---------- sessions ---------- */
+const Ses = { id: null, logs: [], files: {}, drawn: "", timer: null, drafts: {} };
+const workItem = (id) => S.work && S.work.items.find((x) => x.id === id);
+/* A session is a request and its follow-ups. Branches made from one request are separate sessions. */
+function sessionChain(id) {
+  const chain = [];
+  for (let x = workItem(id); x && !chain.includes(x); x = workItem(x.continues)) chain.unshift(x);
+  return chain;
 }
-$("d-view").addEventListener("close", () => clearInterval(S.liveTimer));
+const running = (x) => x && (x.status === "active" || x.status === "queued" || x.status === "waiting");
+const stateChip = (x) => el("span.chip" + ({ satisfied: ".proved", active: ".working", cancelled: "" }[x.status] ?? ".pending"),
+  { text: { satisfied: "done", active: "working", cancelled: "stopped" }[x.status] || x.status });
+function openSession(id) {
+  if (S.rid || $("sessions").hidden) showWork("sessions");
+  const key = Ses.id || "";
+  Ses.drafts[key] = $("ses-text").value;
+  Ses.id = id || null; Ses.drawn = "";
+  $("ses-text").value = Ses.drafts[id || ""] || "";
+  Ses.files = {}; drawFiles(); $("ses-error").textContent = "";
+  history.replaceState(null, "", location.pathname + location.search + "#sessions" + (id ? "/" + id : ""));
+  drawSessions();
+  if (!running(workItem(id))) $("ses-text").focus();
+}
+function drawFiles() {
+  $("ses-files").replaceChildren(...Object.keys(Ses.files).map((n) => el("button", { type: "button", text: n + " ×", title: "Remove", onclick: () => { delete Ses.files[n]; drawFiles(); } })));
+}
+function drawSessions() {
+  if (!S.work || $("sessions").hidden) return;
+  const solo = S.work.items.filter((x) => !x.run), parents = new Set(solo.map((x) => x.continues));
+  const heads = solo.filter((x) => !parents.has(x.id)).sort((a, b) => (b.created || 0) - (a.created || 0) || b.id.localeCompare(a.id, undefined, { numeric: true }));
+  $("ses-list").replaceChildren(...heads.map((x) => { const first = sessionChain(x.id)[0];
+    return el("button", { "aria-current": x.id === Ses.id, onclick: () => openSession(x.id) }, el("b", { text: short(first.title, 90) }),
+      el("span", {}, stateChip(x), " " + [x.owner, x.id].filter(Boolean).join(" · "))); }), ...(heads.length ? [] : [el("p.muted", { style: "padding:0 14px", text: "No sessions yet." })]));
+  const chain = sessionChain(Ses.id), cur = chain[chain.length - 1];
+  $("ses-title").textContent = cur ? chain[0].title : "New session";
+  $("ses-state").replaceChildren(...(cur ? [stateChip(cur)] : []));
+  $("ses-info").hidden = !cur; $("ses-stop").hidden = !running(cur) || !!cur.run;
+  const agents = S.work.agents || [], models = [...new Set(agents.map((a) => a.model))];
+  const online = (m) => agents.some((a) => (!m || a.model === m) && (a.waiting || S.work.items.some((x) => x.owner === a.name && x.status === "active")));
+  const opts = JSON.stringify([models, models.map(online)]);
+  if ($("ses-model").dataset.key !== opts) {
+    const keep = $("ses-model").value;
+    $("ses-model").dataset.key = opts;
+    $("ses-model").replaceChildren(el("option", { value: "", text: "Any model" }), ...models.map((m) => el("option", { value: m, text: m + (online(m) ? "" : " (offline)") })));
+    $("ses-model").value = models.includes(keep) ? keep : "";
+  }
+  const locked = cur && (running(cur) || cur.run || cur.implement);
+  $("ses-text").disabled = $("ses-send").disabled = $("ses-attach").disabled = $("ses-model").disabled = !!locked;
+  $("ses-text").placeholder = running(cur) ? "You can reply when this finishes, or press Stop." : locked ? "This kind of task has no follow-ups." : cur ? "Ask a follow-up. Enter sends, Shift+Enter adds a line." : "Describe a task. Enter sends, Shift+Enter adds a line.";
+  const want = cur && cur.status !== "active" && running(cur) ? cur.for_model || "" : $("ses-model").value;
+  $("ses-note").textContent = (!cur || running(cur) && cur.status !== "active" || !locked) && !online(want)
+    ? `No ${want || "model"} worker is connected, so tasks wait in the queue until one starts.` : "";
+  const key = chain.map((x) => x.id).join();
+  if (Ses.drawn !== key || !cur) {
+    if (cur || Ses.drawn !== "new") {
+      Ses.drawn = cur ? key : "new";
+      Ses.logs = chain.map((x) => {
+        const asked = el("div.asked", { text: x.title }), box = el("div.log" + ($("ses-detail").checked ? "" : ".brief")), end = el("div");
+        if (x.prompt_sha256) api("/research/" + x.prompt_sha256).then((d) => { asked.textContent = d.text; }).catch(() => {});
+        return { id: x.id, asked, box, end, pull: outputLog(box, x.id), settled: false };
+      });
+      $("ses-body").replaceChildren(...(cur ? Ses.logs.flatMap((l) => [l.asked, l.box, l.end])
+        : [el("p.muted", { text: "Give a task to a connected worker and watch what it writes. Every session keeps its full output, including failed attempts." })]));
+      Ses.fresh = true;
+      pullSession();
+    }
+  }
+}
+async function pullSession() {
+  clearTimeout(Ses.timer);
+  const logs = Ses.logs, view = $("ses-scroll");
+  if (S.rid || $("sessions").hidden) return;
+  try {
+    for (const l of logs) {
+      if (l.settled) continue;
+      const stick = Ses.fresh || view.scrollHeight - view.scrollTop - view.clientHeight < 60;
+      const d = await l.pull();
+      if (logs !== Ses.logs) return;
+      if (!d) continue;
+      if (["satisfied", "cancelled"].includes(d.status)) {
+        const x = await api("/work/" + encodeURIComponent(l.id));
+        if (logs !== Ses.logs) return;
+        l.settled = true;
+        const text = typeof x.result === "string" ? x.result : x.result ? JSON.stringify(x.result, null, 2) : "", files = Object.entries(x.result_files || {});
+        l.end.className = "log";
+        l.end.replaceChildren(...[!d.streams.length && el("div.minor", { text: d.status === "cancelled" ? "Stopped before any output." : "No output was recorded for this task. Only its result is available." }),
+          text && text.trim() !== d.answer && el("div.said", {}, richText(text)),
+          files.length && el("div.minor", {}, "Delivered: " + files.map(([n]) => n).join(", ") + " · ", el("button.link", { text: "open files", onclick: () => openWork(l.id) }))].filter(Boolean));
+        refreshWork();
+      } else if (!d.streams.length || d.status !== "active") l.end.replaceChildren(el("div.minor.muted", { text: "Waiting for a worker…" }));
+      else l.end.replaceChildren(el("span.spin", { style: "display:inline-block" }));
+      if (stick) view.scrollTop = view.scrollHeight;
+    }
+    Ses.fresh = false;
+    $("ses-error").textContent = "";
+  } catch (e) { if (logs === Ses.logs) $("ses-error").textContent = e.message; }
+  if (logs === Ses.logs && logs.some((l) => !l.settled)) Ses.timer = setTimeout(pullSession, 1000);
+}
+$("ses-form").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const text = $("ses-text").value.trim();
+  if (!text || $("ses-send").disabled) return;
+  $("ses-send").disabled = true;
+  try {
+    const first = text.split("\n")[0], title = first.length > 200 ? first.slice(0, 199) + "…" : first;
+    const x = await api("/work", { title, prompt: title === text ? undefined : text, type: "investigate", priority: "high", files: Ses.files,
+      model: $("ses-model").value || undefined, continues: Ses.id || undefined });
+    $("ses-text").value = ""; delete Ses.drafts[Ses.id || ""];
+    await refreshWork(true);
+    openSession(x.id);
+  } catch (e) { $("ses-error").textContent = e.message; $("ses-send").disabled = false; }
+};
+$("ses-text").onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("ses-form").requestSubmit(); } };
+$("ses-new").onclick = () => openSession();
+$("ses-info").onclick = () => openWork(Ses.id);
+$("ses-stop").onclick = async () => {
+  try { await api(`/work/${Ses.id}/cancel`, {}); await refreshWork(true); pullSession(); } catch (e) { $("ses-error").textContent = e.message; }
+};
+$("ses-detail").onchange = () => document.querySelectorAll("#ses-body .log").forEach((b) => b.classList.toggle("brief", !$("ses-detail").checked));
+$("ses-model").onchange = () => drawSessions();
+$("ses-attach").onclick = () => $("ses-pick").click();
+$("ses-pick").onchange = async () => {
+  for (const f of $("ses-pick").files) {
+    const text = await f.text();
+    if (text.includes("\0") || text.includes("\ufffd")) $("ses-error").textContent = f.name + " is not a text file.";
+    else Ses.files[f.name] = text;
+  }
+  $("ses-pick").value = ""; drawFiles();
+};
 
 /* ---------- Research catalogs ---------- */
 {
