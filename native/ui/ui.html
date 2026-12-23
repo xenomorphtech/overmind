@@ -559,8 +559,18 @@ dialog label[hidden] {display:none}
   <label for="n-requirement">Requirement</label>
   <select id="n-requirement">
     <option value="exact">Exact · satisfy the full specification</option>
+    <option value="poc">Proof of concept · experiments, then code that passes your tests</option>
     <option value="empirical">Empirical · report findings within documented coverage</option>
   </select>
+  <div id="poc-group" hidden>
+    <label for="n-checks">Tests <span class="hint">(.py or .sh files that import or call the result and exit non-zero unless it is right)</span></label>
+    <input type="file" id="n-checks" accept=".py,.sh" multiple>
+    <label for="n-constraints">Constraints <span class="hint">(optional, one per line; a referee checks them in the code)</span></label>
+    <textarea id="n-constraints" rows="3"></textarea>
+    <label for="n-seconds">Seconds each experiment or test may run</label>
+    <input type="number" id="n-seconds" min="1" max="120" value="60" required>
+    <div class="hint">The service runs all code in a sandbox without network access. The run completes only when every test passes.</div>
+  </div>
   <div id="evidence-group" hidden>
     <label for="n-evidence">Evidence snapshot (optional)</label>
     <input type="file" id="n-evidence" accept=".txt,.csv,.json,.jsonl,.md,.tsv">
@@ -744,10 +754,16 @@ function reconcile(box, tasks) {
   }
 }
 /* ---------- state of a node, as shown ---------- */
-const KIND = { prove: "proving", plan: "orchestrating", explore: "exploring", verify: "under review", glue: "glue under review", critique: "being critiqued" };
+const KIND = { prove: "proving", plan: "orchestrating", explore: "exploring", verify: "under review", glue: "glue under review", critique: "being critiqued",
+  experiment: "experimenting", assess: "being assessed", build: "building" };
+const PART = { experiment: "Experiment", development: "Development" };
 function busyOn(id) { return (S.snap.running || []).filter((a) => a.node === id); }
 function goalState(g) {
   const busy = busyOn(g.id);
+  if (g.kind && g.status === "proved") return { cls: "proved", label: g.id === S.snap.root ? "✓ Completed · passed its tests" : g.kind === "experiment" ? "✓ Succeeded" : "✓ Built · passed its check" };
+  if (g.kind && g.status === "refuted") return { cls: "refuted", label: "✗ Experiment failed" + (g.critique ? " · awaiting critic" : "") };
+  if (g.kind && g.status === "open" && !busy.length && (g.needs || []).some((n) => (S.snap.goals.find((x) => x.id === n) || {}).status !== "proved")) return { cls: "open", label: "○ Waiting for experiments" };
+  if (g.kind === "experiment" && g.candidate && !busy.length) return { cls: "review", label: "◇ Ran · awaiting assessment" };
   if (g.status === "proved" && S.snap.run.requirement === "empirical") return { cls: "proved", label: "✓ Accepted · empirical" };
   if (g.status === "proved") return { cls: "proved", label: "✓ Settled · " + (g.trust === "formal" ? "Lean-checked" : "model-reviewed") };
   if (g.status === "refuted" && g.critique && !busy.length) return { cls: "review", label: "◇ Refuted · awaiting critic" };
@@ -833,7 +849,7 @@ function drawTree() {
       "aria-label": (p.type === "goal" ? "Goal: " : "Strategy: ") + short(text, 120) + ". " + st.label,
       onclick: () => select(p.id),
     }, el("span.st", {}, st.label, st.cls === "working" ? el("span.id", { "data-tick": busyOn(p.id)[0].started })
-         : p.type === "goal" ? el("span.id", { text: "d" + p.data.difficulty }) : null),
+         : p.type === "goal" ? el("span.id", { text: p.data.kind && p.id !== snap.root ? p.data.kind.slice(0, 3) : "d" + p.data.difficulty }) : null),
        el("span.tx", { text: short(text, 160) }));
     nodes.append(n);
   }
@@ -903,7 +919,7 @@ function drawDetail() {
   if (!snap) return d.replaceChildren();
   const g = snap.goals.find((x) => x.id === S.sel), s = snap.strategies.find((x) => x.id === S.sel);
   const node = g || s;
-  const resultLabel = snap.run.requirement === "empirical" ? "Result" : "Proof";
+  const resultLabel = ["empirical", "poc"].includes(snap.run.requirement) ? "Result" : "Proof";
   const key = JSON.stringify([node, busyOn(S.sel).map((a) => a.id), S.attempts, snap.run.driving]);
   if (key === S.detailKey) { drawRunningLines(); return; }
   S.detailKey = key;
@@ -915,9 +931,17 @@ function drawDetail() {
   const out = [];
   if (g) {
     const st = goalState(g);
-    out.push(el("div.headline", {}, el("h2", { text: g.id === snap.root ? "Root goal" : "Goal" }), el("span.chip." + st.cls, { text: st.label })),
+    out.push(el("div.headline", {}, el("h2", { text: g.id === snap.root ? "Root goal" : PART[g.kind] || "Goal" }), el("span.chip." + st.cls, { text: st.label })),
       el("p.text", { text: g.statement }));
     if (g.assumptions.length) out.push(...section("May assume", el("ul.plain", {}, g.assumptions.map((a) => el("li.text.note", { text: a })))));
+    if (g.id === snap.root && (snap.run.constraints || []).length) out.push(...section("Constraints", el("ul.plain", {}, snap.run.constraints.map((c) => el("li.text.note", { text: c })))));
+    for (const [name, text] of Object.entries(g.checks || {})) out.push(fold("Test: " + name, text, false));
+    const seen = g.kind && (g.proof || g.refutation || g.candidate);
+    if (seen && seen.run) out.push(...section("Observed when the service ran it", ...(seen.run.checks || [seen.run]).map((x) =>
+      el("div.box.mono", { text: `${x.name || "main.py"}: exit ${x.exit} after ${x.seconds}s\n${x.output}` }))));
+    if ((g.trials || []).length) out.push(...section("Experiment log", el("ul.plain", {}, g.trials.map((t) => el("li.note." + (t.decision === "success" ? "hint" : t.decision === "fail" ? "failed_strategy" : "review"), {},
+      el("div.muted", { text: `measured ${t.outcome.toLowerCase()} · ${t.decision === "children" ? "split into child experiments" : t.decision} · by ${t.by}, assessed by ${t.assessor}` }),
+      el("div.text", { text: t.analysis }), el("button.link", { text: "open the task", onclick: () => viewAttempt(t.attempt) }))))));
     if (g.formal) out.push(...section("Lean statement", el("div.box.mono", { text: g.formal })));
     if (g.context) out.push(fold("Context and definitions", g.context, false));
     out.push(el("div", { id: "live" }));
@@ -928,7 +952,7 @@ function drawDetail() {
       out.push(...section(resultLabel, el("div.muted", { text: `by ${g.proof.author}; checked by ${g.proof.referees.join(", ")}` + (g.proof.library ? "; taken from the library of earlier runs" : "") })),
         g.proof.text ? fold("Text", g.proof.text, true) : null, g.proof.lean ? fold("Lean source", g.proof.lean, !g.proof.text) : null);
     }
-    if (g.refutation) out.push(...section("Counterexample", el("div.muted", { text: `by ${g.refutation.author}; confirmed by ${g.refutation.referees.join(", ")}` + (g.refutation.library ? "; taken from the library of earlier runs" : "") }), fold("Text", g.refutation.text, true)));
+    if (g.refutation) out.push(...section(g.kind ? "Failed experiment" : "Counterexample", el("div.muted", { text: `by ${g.refutation.author}; confirmed by ${g.refutation.referees.join(", ")}` + (g.refutation.library ? "; taken from the library of earlier runs" : "") }), fold("Text", g.refutation.text, true)));
     if (g.candidate) out.push(...section(g.candidate.kind === "proof" ? "Result awaiting review" : "Counterexample awaiting review",
       el("div.muted", { text: "by " + g.candidate.author + ((g.candidate.referees || []).length ? "; accepted so far by " + g.candidate.referees.join(", ") : "") }), fold("Text", g.candidate.text, false)));
     if (g.status === "open" && g.last_proof && !g.candidate) out.push(fold("Last rejected attempt", g.last_proof, false));
@@ -1004,11 +1028,11 @@ function drawRunningLines() {
 function drawHeader() {
   const r = S.snap.run, live = r.driving;
   const state = live ? "working" : r.status;
-  $("legend-success").textContent = r.requirement === "empirical" ? "✓ accepted" : "✓ proved";
+  $("legend-success").textContent = r.requirement === "empirical" ? "✓ accepted" : r.requirement === "poc" ? "✓ passed" : "✓ proved";
   $("runchip").className = "chip " + ({ proved: "proved", refuted: "refuted", failed: "rejected", working: "working" }[state] || "");
   $("runchip").textContent = { new: "not started", running: "interrupted", paused: "paused", failed: "failed: options exhausted", working: "working" }[state] || state;
   const run = S.snap.running || [];
-  if (state === "proved" && r.requirement === "empirical") $("runchip").textContent = "accepted";
+  if (state === "proved" && r.requirement !== "exact") $("runchip").textContent = r.requirement === "poc" ? "completed" : "accepted";
   $("stats").textContent = `${r.requirement} · ${r.jobs} tasks done` + (run.length ? ` · ${run.length} running` : "")
     + ` · ${tok(r.tokens.input)} in / ${tok(r.tokens.output)} out tokens`;
   const settled = r.status === "proved" || r.status === "refuted";
@@ -1050,7 +1074,7 @@ $("b-log").onclick = () => { const closed = $("log").classList.toggle("closed");
 /* ---------- polling ---------- */
 async function loadRuns(pick) {
   const runs = await api("/runs"), sel = $("runs");
-  const choices = runs.map(r => el("option", {value:r.id, text:short(r.statement, 65) + " · " + (r.driving ? "working" : r.requirement === "empirical" && r.status === "proved" ? "accepted" : r.status)}));
+  const choices = runs.map(r => el("option", {value:r.id, text:short(r.statement, 65) + " · " + (r.driving ? "working" : r.status === "proved" && r.requirement !== "exact" ? (r.requirement === "poc" ? "completed" : "accepted") : r.status)}));
   sel.replaceChildren(el("option", {value:"", text:choices.length ? "Open a run…" : "No runs yet"}), ...choices);
   const [hashRun, hashTask] = location.hash.slice(1).split("/");
   const want = pick || S.rid || hashRun;
@@ -1629,9 +1653,12 @@ async function command(body) {
 }
 $("n-requirement").onchange = () => {
   const empirical = $("n-requirement").value === "empirical";
-  $("formal-group").hidden = empirical;
+  const poc = $("n-requirement").value === "poc";
+  $("formal-group").hidden = empirical || poc;
+  $("poc-group").hidden = !poc;
+  $("n-plan").disabled = poc; if (poc) $("n-plan").checked = true;
   $("evidence-group").hidden = !empirical;
-  $("n-statement").placeholder = empirical ? "Describe the deliverable, time period and inclusion criteria." : "State the full problem.";
+  $("n-statement").placeholder = empirical ? "Describe the deliverable, time period and inclusion criteria." : poc ? "What to build, with the file and function names that your tests use." : "State the full problem.";
 };
 $("b-new").onclick = async () => {
   try {
@@ -1645,9 +1672,11 @@ $("b-new").onclick = async () => {
     const file = requirement === "empirical" && $("n-evidence").files[0];
     if (file && file.size > 500000) throw new Error("The snapshot exceeds 500 KB.");
     const evidence = file ? new TextDecoder("utf-8", {fatal:true}).decode(await file.arrayBuffer()) : "";
-    const r = await api("/runs", { ...visibilityFields("run"), requirement, evidence, parallelism: +$("n-parallelism").value, statement: $("n-statement").value, context: $("n-context").value, formal: requirement === "exact" ? $("n-formal").value : "",
+    const poc = requirement !== "poc" ? {} : { exec_seconds: +$("n-seconds").value, constraints: $("n-constraints").value.split("\n").map((x) => x.trim()).filter(Boolean),
+      checks: Object.fromEntries(await Promise.all([...$("n-checks").files].map(async (f) => [f.name, await f.text()]))) };
+    const r = await api("/runs", { ...visibilityFields("run"), ...poc, requirement, evidence, parallelism: +$("n-parallelism").value, statement: $("n-statement").value, context: $("n-context").value, formal: requirement === "exact" ? $("n-formal").value : "",
       difficulty: +$("n-difficulty").value, plan_first: $("n-plan").checked, fresh: $("n-fresh").checked, persistent: $("n-persistent").checked, critic: $("n-critic").checked, max_reformulations: +$("n-reformulations").value, team: $("n-team")._read() });
-    $("n-evidence").value = "";
+    $("n-evidence").value = $("n-checks").value = $("n-constraints").value = "";
     $("run-tags").value = "";
     if ($("n-start").checked) await api(`/runs/${r.run}/start`, {});
     $("n-statement").value = $("n-context").value = $("n-formal").value = "";

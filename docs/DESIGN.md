@@ -12,6 +12,7 @@ The service stores records, grants leases and decides what to work on. It never 
 | `runs.rs` | Turns the search policy into tasks and applies their results, library |
 | `roles.rs` | Task instructions and result parsing |
 | `lean.rs` | Kernel check in a sandbox |
+| `sandbox.rs` | Runs experiments and checks |
 | `worker.rs`, `astra.rs` | Model workers |
 
 ## Goal tree
@@ -60,6 +61,20 @@ A stuck attempt, a rejected result, a refuted subgoal and rejected glue each go 
 - **Drop** ends the subgoal or strategy, and its goal plans again with the critique in its notes.
 
 A strategy and its revisions can be reformulated `--max-reformulations` times in total. The root goal can only be retried. Its statement is the user's question and is never rewritten.
+
+## Proof-of-concept runs
+
+Goals here have a kind, `experiment` or `development`, and the root is a development. The other rules stay the same, with these differences:
+
+| Task | Returns | Then |
+| --- | --- | --- |
+| `experiment` | Files with `main.py` | The service runs it. A crash, timeout or missing `RESULT:` line is an invalid result |
+| `assess` | JSON: success, fail, children or redo | Only decisions that fit the measured outcome are allowed |
+| `build` | Files | The service runs the goal's checks. A failing check is an invalid result |
+
+The observation is stored as a single-use certificate for that request and text, like a Lean check. `complete` refuses a submission without one.
+
+Child experiments are an ordinary strategy on the experiment, with refereed glue. A subgoal's `needs` lists what it waits for. A development needs every experiment listed before it. A finished strategy settles an experiment, but on a development it only makes the parts available to the assembly, which must pass its own checks. Trust is `tested`.
 
 ## Review and trust
 

@@ -51,8 +51,9 @@ fn poc(kind: &str) -> String {
              Use only decisions in input.allowed.\n\
              success: the hypothesis holds, as measured.\n\
              fail: the hypothesis is false, as measured.\n\
-             children: this run cannot settle it, but 2 to 5 narrower experiments can. All of them must then succeed, \
-             so state each as a hypothesis you expect to hold.\n\
+             children: this run cannot settle it, but 2 to 5 narrower experiments can settle what it left open. All of them \
+             must then succeed, so state each as a hypothesis you expect to hold, small enough for input.seconds. \
+             In glue, say what this run already established.\n\
              redo: the experiment itself is flawed."
                 .to_owned()
         }
@@ -78,8 +79,8 @@ fn poc(kind: &str) -> String {
         "glue" => {
             "ROLE: REFEREE. input.subgoals is a plan for input.statement, and input.glue says how the parts lead to \
              it. Developments start once the experiments before them have succeeded, and at the end the whole is \
-             assembled and tested. If the parts are all experiments, they must together settle the hypothesis in \
-             input.statement. Check that every statement is precise and testable, that the parts suffice, that each \
+             assembled and tested. If the parts are all experiments, they must settle the hypothesis in \
+             input.statement together with input.measured_so_far, which the service has already observed. Check that every statement is precise and testable, that the parts suffice, that each \
              check tests its statement and is right, and that nothing conflicts with input.constraints. Reject only \
              for a specific defect that would make the plan fail. Start with ACCEPT or REJECT, then a space and a \
              rationale."
@@ -96,7 +97,8 @@ fn poc(kind: &str) -> String {
              retry: the part is right and a different step could work.\n\
              reformulate: give the whole revised plan in input.strategy, with 1 to 5 parts. After a failed \
              experiment, choose an alternative that the measurements support. Fix a wrong check. Copy sound parts, \
-             with their checks, unchanged so that their results are kept.\n\
+             with their checks, unchanged so that their results are kept. Child experiments only need to settle \
+             what input.measured_so_far, which the service observed, leaves open.\n\
              drop: this line is hopeless."
         ),
         _ => format!(

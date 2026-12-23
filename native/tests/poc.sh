@@ -77,7 +77,9 @@ deny 'must be one of children, redo' bob work finish "$id" '{"analysis":"good","
 act bob work finish "$id" '{"analysis":"depends on k","decision":"children","glue":"covers small and large k","experiments":[
   {"statement":"It beats a full sort for small k"},{"statement":"It beats a full sort for large k"}]}' >/dev/null
 goals '.goals[1].status=="open" and .strategies[1].goal=="g2" and .strategies[1].subgoals==["g4","g5"] and all(.goals[3:][]; .kind=="experiment")'
-step ann glue 'ACCEPT both ranges'
+take ann glue
+jq -e '.input.measured_so_far|contains("k=5000 unclear")' task >/dev/null
+act ann work finish "$id" 'ACCEPT both ranges' >/dev/null
 measure() { code main.py "ratio = $1
 print('ratio', ratio)
 print('RESULT:', 'SUPPORTED' if ratio < 1 else 'REFUTED')"; }

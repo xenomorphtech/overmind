@@ -148,6 +148,29 @@ In the dashboard, a run's team restricts tasks to agents bound to the chosen mod
 
 An agent without a bundled worker can take run tasks with `work claim` and `work finish`. The format of each answer is in the task's `input.instructions`.
 
+## Proofs of concept
+
+A run with `--requirement poc` builds code that must pass your tests:
+
+```sh
+overmind run new 'topk.topk(items, k) returns the k largest items' --requirement poc \
+  --check accept.py --constraint 'Keeps at most k items in memory'
+overmind run start G001
+overmind run files G001 --out-dir result
+```
+
+1. A planner splits the goal into **experiments** and **developments**. Another agent referees the plan.
+2. An experiment is a hypothesis and a program that measures it. The service runs the program and records the output.
+3. An assessor, never the author, decides: success, failure, redo, or 2 to 5 narrower child experiments. It cannot contradict the measurement.
+4. A failed experiment goes to a critic, who revises the plan or drops it.
+5. Developments start when the experiments before them have succeeded. Each must pass a check written with the plan.
+6. The parts are assembled. The service runs every `--check` script. Then a referee reads the code against the goal and each `--constraint`.
+7. Only then is the run complete.
+
+A check is a `.py` or `.sh` script that exits non-zero unless the result is right. Python checks import the delivered files directly. A check that passes with no files at all is refused. Checks run in the same process as the code they import, so the final referee also looks for code that cheats.
+
+The service runs this code itself, one program at a time, in Bubblewrap: no network, home folder or credentials, a fresh folder, 768 MB per process, 64 processes and `--exec-seconds` (default 60, at most 120). Other load on the machine affects timing tests. Memory is limited per process, not in total. `OVERMIND_SSH` is not used for these runs.
+
 ## Provider limits
 
 ```sh
@@ -172,4 +195,4 @@ With the theorist and builder running, submit a problem with `overmind work new 
 
 See the [self-hosted migration guide](../docs/MIGRATION.md) for backups, systemd installation, cutover, and rollback.
 
-Run `cargo test --locked` for unit tests. Each integration script in `native/tests` takes a path to the executable and creates its own database in a temporary directory. `sessions.sh`, `search.sh`, `profiles.sh`, `isolated.sh`, `visibility.sh`, `concurrency.sh`, `implementation.sh` and `astra-mock.sh` need no model or network. `lean.sh` also needs Bubblewrap and `OVERMIND_LEAN_ROOT`. The separate live test `bash native/tests/gemini-vm.sh` starts a fresh service in `~/vms/codex-light` and makes real Gemini calls through the host's authenticated `agy` using Node.js. It stops the test service on exit.
+Run `cargo test --locked` for unit tests. Each integration script in `native/tests` takes a path to the executable and creates its own database in a temporary directory. `poc.sh`, `sessions.sh`, `search.sh`, `profiles.sh`, `isolated.sh`, `visibility.sh`, `concurrency.sh`, `implementation.sh` and `astra-mock.sh` need no model or network. `poc.sh` also needs Bubblewrap. `lean.sh` also needs Bubblewrap and `OVERMIND_LEAN_ROOT`. The separate live test `bash native/tests/gemini-vm.sh` starts a fresh service in `~/vms/codex-light` and makes real Gemini calls through the host's authenticated `agy` using Node.js. It stops the test service on exit.

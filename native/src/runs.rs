@@ -704,6 +704,10 @@ fn wanted(r: &V) -> Vec<Wanted> {
             input["checks"] = g["checks"].clone();
             input["seconds"] = json!(tree::limit(r, "exec_seconds"));
             input["parts"] = json!(parts(r, g));
+            if tree::kind(g) == "experiment" && matches!(kind, "glue" | "critique") {
+                // Child experiments only have to settle what this run left open.
+                input["measured_so_far"] = g["last_proof"].clone();
+            }
             for key in ["formal", "assumptions"] {
                 input.as_object_mut().unwrap().remove(key); // parts say what is known
             }
