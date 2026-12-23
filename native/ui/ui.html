@@ -401,9 +401,25 @@ dialog label[hidden] {display:none}
   #frontier-page td.number {display:inline-block;padding-right:12px;font-size:13px}
 }
 #frontier-table[hidden] {display:none}
+body.signed-out { display: grid; place-items: center; min-height: 100vh; grid-template: none; }
+body.signed-out > :not(#signin) { display: none !important; }
+#signin { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 26px; width: min(340px, 90vw); box-sizing: border-box; }
+#signin h1 { font-size: 18px; margin: 0 0 16px; }
+#signin label { display: block; font-weight: 600; font-size: 13px; margin-bottom: 4px; }
+#signin input, #signin button { width: 100%; box-sizing: border-box; }
+#signin button { margin-top: 14px; }
+#signin p { color: var(--bad); min-height: 1.3em; margin: 10px 0; font-size: 13.5px; }
 </style>
 </head>
 <body>
+<form id="signin" hidden>
+  <h1>Overmind</h1>
+  <label for="signin-token">Operator token</label>
+  <input id="signin-token" type="password" autocomplete="off" required>
+  <button class="primary">Sign in</button>
+  <p id="signin-error" role="alert"></p>
+  <div class="hint">Find it in operator.json in the state directory. To use a password instead, run overmind passwd.</div>
+</form>
 <header>
   <h1>Overmind</h1>
   <nav aria-label="Views"><button id="nav-overview">Overview</button><button id="nav-sessions">Sessions</button><button id="nav-frontiers">Frontiers</button></nav>
@@ -682,11 +698,40 @@ let TOKEN = "__TOKEN__";
 if (NATIVE) {
   document.getElementById("model-access").hidden = false;
   document.querySelectorAll(".visibility-tags").forEach(node=>node.hidden=false);
-  if (TOKEN === "native") {
-    TOKEN = sessionStorage.getItem("overmind") || prompt("Overmind operator token") || "";
-    if (TOKEN) sessionStorage.setItem("overmind", TOKEN);
-  }
 }
+const ASKS_TOKEN = NATIVE && !"__AUTH__";  // no dashboard password is set
+if (ASKS_TOKEN) {
+  try { TOKEN = sessionStorage.getItem("overmind") || ""; } catch { TOKEN = ""; }
+}
+// Covers the page until a token works, so that a failed sign-in never leaves an empty dashboard.
+function signIn(message) {
+  const box = document.getElementById("signin");
+  if (message) document.getElementById("signin-error").textContent = message;
+  if (!box.hidden) return;
+  box.hidden = false;
+  document.body.classList.add("signed-out");
+  document.querySelectorAll("dialog[open]").forEach((d) => d.close());
+  document.getElementById("signin-token").focus();
+}
+document.getElementById("signin").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const input = document.getElementById("signin-token"), error = document.getElementById("signin-error");
+  const token = input.value.trim();
+  error.textContent = "";
+  try {
+    if (!/^[\x21-\x7e]+$/.test(token)) throw new Error("Wrong token.");
+    const r = await fetch("/api/settings/limits", { headers: { "X-Overmind-Token": token } });
+    if (r.status === 401) throw new Error("Wrong token.");
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error === "operator required"
+      ? "That token belongs to an agent. Use the one in operator.json." : "Sign-in failed (" + r.status + ").");
+    sessionStorage.setItem("overmind", token);
+    location.reload();
+  } catch (e) {
+    error.textContent = e instanceof TypeError ? "The service cannot be reached." : e.message;
+    input.select();
+  }
+});
+if (ASKS_TOKEN && !TOKEN) signIn();
 document.getElementById("f-out").hidden = !"__AUTH__";
 const $ = (id) => document.getElementById(id);
 const S = { rid: null, snap: null, sel: null, seq: 0, view: { x: 30, y: 30, k: 1 }, treeKey: "", detailKey: "", fitted: false, attempts: null,
@@ -699,12 +744,13 @@ function visibilityFields(kind) {
   return NATIVE ? {tags:tagList($(kind+"-tags").value)} : {};
 }
 async function api(path, body) {
+  if (ASKS_TOKEN && !TOKEN) { signIn(); throw new Error("not signed in"); }
   const r = await fetch("/api" + path, {
     method: body ? "POST" : "GET",
     headers: Object.assign({ "X-Overmind-Token": TOKEN }, body ? { "Content-Type": "application/json" } : {}),
     body: body ? JSON.stringify(body) : undefined,
   });
-  if (r.status === 401) { if (NATIVE && !"__AUTH__") sessionStorage.removeItem("overmind"); else location.href = "/login"; throw new Error("not signed in"); }
+  if (r.status === 401) { if (ASKS_TOKEN) { TOKEN = ""; sessionStorage.removeItem("overmind"); signIn("The saved token no longer works."); } else location.href = "/login"; throw new Error("not signed in"); }
   const j = await r.json().catch(() => ({ error: r.statusText }));
   if (!r.ok) throw new Error(j.error || r.statusText);
   return j;
