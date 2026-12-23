@@ -91,7 +91,9 @@ fn project(events: Vec<V>, at: Option<i64>) -> Result<V> {
                     .iter_mut()
                     .find(|x| x["seq"] == e["submission"])
                     .context("unknown submission")?;
-                old["tier"] = e["decision"].clone();
+                if e["decision"] != "unsettled" {
+                    old["tier"] = e["decision"].clone();
+                }
                 old["review"] = e.clone()
             }
             Some("submit" | "intent" | "withdraw") => {
@@ -196,7 +198,7 @@ pub fn filtered(c: &Connection, p: &access::Policy, mut record: V) -> Result<V> 
 }
 fn authorize_review(actor: &str, entry: &V, owner: &str, decision: &str) -> Result<()> {
     match (decision, entry["tier"].as_str()) {
-        ("verified", Some("candidate")) => ensure!(
+        ("verified" | "unsettled", Some("candidate")) => ensure!(
             entry["actor"] != actor && owner != actor,
             "independent review required"
         ),

@@ -723,7 +723,7 @@ impl Task<'_> {
                 )],
             )
         } else if formal
-            || item["input"]["requirement"] == "poc" // the service runs the code
+            || matches!(item["input"]["requirement"].as_str(), Some("poc" | "review")) // the service runs the code
             || matches!(item["task"].as_str(), Some("verify" | "glue"))
         {
             (String::new(), vec![])
@@ -883,6 +883,7 @@ pub fn drive(
     model: &str,
     once: bool,
     implementation: bool,
+    reviewer: bool,
     exclude_tags: &[String],
 ) -> Result<()> {
     let host = env::var("OVERMIND_SSH").ok().filter(|s| !s.is_empty());
@@ -910,6 +911,7 @@ pub fn drive(
                 command: Work::Claim {
                     id: None,
                     implementation,
+                    review: reviewer,
                     exclude_tags: exclude_tags.to_vec(),
                 },
             },

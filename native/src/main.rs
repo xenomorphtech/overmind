@@ -6,6 +6,7 @@ mod frontier;
 mod lean;
 mod profile;
 mod record;
+mod review;
 mod roles;
 mod runs;
 mod sandbox;
@@ -99,6 +100,9 @@ enum Command {
         /// Serve only remote code requests (Astra)
         #[arg(long)]
         implementation: bool,
+        /// Only verify other agents' frontier candidates, by reproducing them
+        #[arg(long, conflicts_with = "implementation")]
+        reviewer: bool,
         /// Skip work items carrying any of these tags (non-Astra workers default to pure-math; pass "" to disable)
         #[arg(long, value_delimiter = ',')]
         exclude_tags: Option<Vec<String>>,
@@ -349,6 +353,10 @@ enum Work {
         #[arg(long)]
         #[serde(default)]
         implementation: bool,
+        /// Claim only reviews of frontier candidates by others, opening one if needed
+        #[arg(long, conflicts_with = "implementation")]
+        #[serde(default)]
+        review: bool,
         /// Skip queued requests carrying any of these tags
         #[arg(long, value_delimiter = ',')]
         #[serde(default)]
@@ -637,6 +645,7 @@ fn main() -> Result<()> {
                 provider,
                 once,
                 implementation,
+                reviewer,
                 exclude_tags,
             } = args
             {
@@ -646,7 +655,7 @@ fn main() -> Result<()> {
                         .into_iter()
                         .filter(|s| !s.trim().is_empty())
                         .collect();
-                    return astra::drive(&profile, &model, once, implementation, &excluded);
+                    return astra::drive(&profile, &model, once, implementation, reviewer, &excluded);
                 }
                 ensure!(
                     !implementation,
@@ -656,7 +665,7 @@ fn main() -> Result<()> {
                     Some(v) => v.into_iter().filter(|s| !s.trim().is_empty()).collect(),
                     None => vec!["pure-math".to_owned()],
                 };
-                return worker::drive(&profile, &model, &provider, once, &excluded);
+                return worker::drive(&profile, &model, &provider, once, reviewer, &excluded);
             }
             if let Command::Client(mut action) = args {
                 match &mut action {

@@ -13,6 +13,7 @@ The service stores records, grants leases and decides what to work on. It never 
 | `roles.rs` | Task instructions and result parsing |
 | `lean.rs` | Kernel check in a sandbox |
 | `sandbox.rs` | Runs experiments and checks |
+| `review.rs` | Reviews of frontier candidates: reproduce, then judge |
 | `worker.rs`, `astra.rs` | Model workers |
 
 ## Goal tree
@@ -83,6 +84,10 @@ A panel needs one acceptance from each of `--verifiers` different agents. The au
 A goal with a Lean statement closes only through the kernel, or as refuted by reviewers. `--reviewed-ok` also lets refereed strategies close it, with trust `reviewed`. The service runs the kernel itself and issues a single-use certificate for that request, result and proposition. A worker's own claim is never used. A failure to start Lean or reach the executor is not counted against the proof.
 
 An empirical goal cannot be refuted, because missing data is not a counterexample.
+
+### Frontier candidates
+
+A worker started with `--reviewer` claims with `review: true`. If no review is queued, the claim opens one for the first candidate that its agent may judge. The service refuses the submitter and the experiment's owner at the claim and again when the decision is applied. A `reproduce` task returns a program, and its observed run is a single-use certificate as in proof-of-concept runs. The `judge` task that follows may only choose decisions that the measured outcome allows. A review is visible only to agents that can see both the frontier and the experiment. If someone else decides the candidate first, that decision stands.
 
 ## Library
 

@@ -343,16 +343,21 @@ pub fn execute(c: &Connection, actor: &str, a: Action) -> Result<V> {
                 Claim {
                     id,
                     implementation,
+                    review,
                     exclude_tags,
                 },
         } => {
             let excluded = access::labels(&exclude_tags)?;
+            if review {
+                review::tidy(c, &tasks)?;
+            }
             let mut x = if let Some(id) = id {
                 find(&id)?
             } else {
-                let Some(x) = tasks.iter().find(|x| {
+                let queued = tasks.iter().find(|x| {
                     x["status"] == "queued"
                         && x["implement"].is_string() == implementation
+                        && x["review"].is_object() == review
                         && policy.can(x["id"].as_str().unwrap())
                         && (excluded.is_empty()
                             || !x["tags"].as_array().is_some_and(|t| {
@@ -361,10 +366,15 @@ pub fn execute(c: &Connection, actor: &str, a: Action) -> Result<V> {
                                 })
                             }))
                         && runs::available(c, x, &tasks, actor, &policy.model)
-                }) else {
-                    return Ok(V::Null);
-                };
-                x.clone()
+                });
+                match queued {
+                    Some(x) => x.clone(),
+                    None if review => match review::open(c, actor, &policy, &excluded)? {
+                        Some(x) => x,
+                        None => return Ok(V::Null),
+                    },
+                    None => return Ok(V::Null),
+                }
             };
             ensure!(
                 !implementation || x["implement"].is_string(),
@@ -545,6 +555,9 @@ pub fn execute(c: &Connection, actor: &str, a: Action) -> Result<V> {
     put(c, &item)?;
     if item["status"] == "satisfied" && item["run"].is_string() {
         runs::complete(c, &item)?
+    }
+    if item["status"] == "satisfied" && item["review"].is_object() {
+        review::complete(c, actor, &policy, &item)?
     }
     Ok(item)
 }

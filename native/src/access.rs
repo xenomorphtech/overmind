@@ -107,7 +107,7 @@ impl Policy {
         p.tags = Some(serde_json::from_str(&tags)?);
         // Load only access metadata. Child work and library entries inherit
         // their parent policy, including after a change to that policy.
-        let mut stmt=c.prepare("SELECT id,json_object('tags',json_extract(data,'$.tags'),'creator',coalesce(json_extract(data,'$.creator'),CASE WHEN kind!='request' THEN json_extract(data,'$.owner') END),'run',json_extract(data,'$.run'),'frontier',json_extract(data,'$.frontier'),'kind',kind) FROM records WHERE kind!='config'")?;
+        let mut stmt=c.prepare("SELECT id,json_object('tags',json_extract(data,'$.tags'),'creator',coalesce(json_extract(data,'$.creator'),CASE WHEN kind!='request' THEN json_extract(data,'$.owner') END),'run',json_extract(data,'$.run'),'frontier',json_extract(data,'$.frontier'),'evidence',json_extract(data,'$.review.experiment'),'kind',kind) FROM records WHERE kind!='config'")?;
         let mut children = vec![];
         for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
             let (id, raw) = row?;
@@ -119,7 +119,9 @@ impl Policy {
             }
         }
         for (id, parent, v) in children {
+            // A review shows the experiment it checks.
             if p.visible.contains(&parent)
+                && v["evidence"].as_str().is_none_or(|id| p.visible.contains(id))
                 && (v["tags"].as_array().is_none_or(Vec::is_empty)
                     || p.matches(&v["tags"], &v["creator"]))
             {

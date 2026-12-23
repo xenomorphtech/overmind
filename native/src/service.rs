@@ -126,17 +126,21 @@ impl State {
             let prop = t["input"]["formal"]
                 .as_str()
                 .filter(|_| runs::needs_kernel(&t, result));
-            if prop.is_some() || t["input"]["requirement"] == "poc" {
+            let reviews = t["review"].is_object();
+            if prop.is_some() || reviews || t["input"]["requirement"] == "poc" {
                 ensure!(
                     t["status"] == "active"
                         && t["owner"] == actor
                         && t["until"].as_i64().unwrap_or(0) > now(),
                     "claim first"
                 );
+                let evidence = if reviews { review::evidence(&db, &t)? } else { V::Null };
                 drop(db);
                 let observed = if let Some(prop) = prop {
                     lean::check(prop, result)?;
                     Some(prop.to_owned())
+                } else if reviews {
+                    review::observe(&t, result, &evidence)?.map(|v| v.to_string())
                 } else {
                     runs::observe(&t, result)?.map(|v| v.to_string())
                 };

@@ -120,9 +120,10 @@ pub fn describe(name: &str, r: &V) -> String {
         r["output"].as_str().unwrap_or_default().trim_end()
     )
 }
-/// Runs an experiment's main.py. Its last RESULT line is the measured outcome.
-pub fn experiment(files: &V, seconds: i64) -> Result<V> {
-    let mut r = run(files, &json!({}), "/work/main.py", seconds)?;
+/// Runs an experiment's main.py, with `given` read-only in /check. Its last RESULT
+/// line is the measured outcome.
+pub fn experiment(files: &V, given: &V, seconds: i64) -> Result<V> {
+    let mut r = run(files, given, "/work/main.py", seconds)?;
     ensure!(
         r["exit"] == 0,
         "{}the experiment did not finish. {}",
@@ -205,12 +206,12 @@ mod tests {
     }
     #[test]
     fn measures_outcomes() {
-        let go = |src: &str| experiment(&json!({"main.py":src}), 5);
+        let go = |src: &str| experiment(&json!({"main.py":src}), &json!({}), 5);
         assert_eq!(go("print('n=3')\nprint('RESULT: REFUTED')").unwrap()["outcome"], "REFUTED");
         for bad in ["print('fine')", "print('RESULT: SUPPORTED')\n1/0", "print('RESULT: YES')"] {
             assert!(go(bad).unwrap_err().to_string().starts_with(roles::INVALID));
         }
-        let slow = experiment(&json!({"main.py":"while True: pass"}), 1).unwrap_err();
+        let slow = experiment(&json!({"main.py":"while True: pass"}), &json!({}), 1).unwrap_err();
         assert!(slow.to_string().contains("ran out of time"));
     }
     #[test]

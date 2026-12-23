@@ -298,6 +298,9 @@ pub fn available(c: &Connection, x: &V, tasks: &[V], actor: &str, model: &str) -
     if x["for_model"].as_str().is_some_and(|m| m != model) {
         return false;
     }
+    if x["review"].is_object() {
+        return review::eligible(c, x, actor);
+    }
     let Some(id) = x["run"].as_str() else {
         return true;
     };
@@ -573,7 +576,7 @@ pub fn observe(t: &V, result: &str) -> Result<Option<V>> {
         Some("experiment") => {
             let v = roles::submission(result).map_err(invalid)?;
             ensure!(v["files"]["main.py"].is_string(), "{}main.py is missing", roles::INVALID);
-            Ok(Some(sandbox::experiment(&v["files"], seconds)?))
+            Ok(Some(sandbox::experiment(&v["files"], &json!({}), seconds)?))
         }
         Some("build") => {
             let v = roles::submission(result).map_err(invalid)?;

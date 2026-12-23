@@ -1264,6 +1264,7 @@ async function openFrontier(key) {
   for (const e of [...b.intents,...b.limitations,...b.entries.slice().reverse()]) {
     const reasonText = e.review?.reason || e.reason;
     const row=el("div",{},el("div.row",{},tierChip(e.tier||({intent:"planned"}[e.frontier]||e.frontier)),
+      e.review?.decision==="unsettled" && el("span.chip",{text:"review unsettled"}),
       e.values && el("b",{text:metricText(e.values)}),el("span.grow",{text:e.experiment+(leading.has(e.seq)?" · leader":"")}),
       el("span.muted.mono",{text:"#"+e.seq})),reasonText && el("p.text",{text:reasonText}));
     const tools = el("div.formline");
