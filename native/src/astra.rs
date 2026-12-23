@@ -341,7 +341,7 @@ fn tool(name: &str, description: &str, fields: &[(&str, &[&str])]) -> V {
         "type":"object","properties":properties,"required":required,"additionalProperties":false}})
 }
 
-fn quote(s: &str) -> String {
+pub fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 /// Prepends code that recreates the input files inside the sandbox.
@@ -626,6 +626,7 @@ impl Task<'_> {
                     deliverables: vec![],
                     model: None,
                     continues: None,
+                    chat: false,
                 })?;
                 Ok(json!({"id":child["id"],"next":"call result"}))
             }
@@ -723,7 +724,7 @@ impl Task<'_> {
                 )],
             )
         } else if formal
-            || matches!(item["input"]["requirement"].as_str(), Some("poc" | "review")) // the service runs the code
+            || matches!(item["input"]["requirement"].as_str(), Some("poc" | "review" | "chat")) // the service runs the code
             || matches!(item["task"].as_str(), Some("verify" | "glue"))
         {
             (String::new(), vec![])
@@ -883,7 +884,7 @@ pub fn drive(
     model: &str,
     once: bool,
     implementation: bool,
-    reviewer: bool,
+    lane: &str,
     exclude_tags: &[String],
 ) -> Result<()> {
     let host = env::var("OVERMIND_SSH").ok().filter(|s| !s.is_empty());
@@ -911,7 +912,8 @@ pub fn drive(
                 command: Work::Claim {
                     id: None,
                     implementation,
-                    review: reviewer,
+                    review: lane == "review",
+                    chat: lane == "chat",
                     exclude_tags: exclude_tags.to_vec(),
                 },
             },

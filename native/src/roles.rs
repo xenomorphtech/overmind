@@ -161,6 +161,9 @@ pub fn instructions(kind: &str, requirement: &str, formal: bool) -> String {
     if requirement == "poc" {
         return poc(kind);
     }
+    if requirement == "chat" {
+        return chat::ROLE.to_owned();
+    }
     if requirement == "review" {
         return review(kind);
     }
@@ -276,7 +279,7 @@ pub fn verdict<'a>(text: &'a str, allowed: &[&'static str]) -> Option<(&'static 
         .map(|w| (*w, rest.trim()))
 }
 
-fn object(text: &str) -> Result<V> {
+pub fn object(text: &str) -> Result<V> {
     let body = text
         .find('{')
         .and_then(|a| text.rfind('}').map(|b| (a, b)))
@@ -422,7 +425,7 @@ pub fn deliver(
     ensure!(
         matches!(
             item["task"].as_str(),
-            Some("prove" | "plan" | "critique" | "experiment" | "build" | "assess" | "reproduce" | "judge")
+            Some("prove" | "plan" | "critique" | "experiment" | "build" | "assess" | "reproduce" | "judge" | "chat")
         ),
         Rejected(error.clone())
     );

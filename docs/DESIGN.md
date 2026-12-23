@@ -14,6 +14,8 @@ The service stores records, grants leases and decides what to work on. It never 
 | `lean.rs` | Kernel check in a sandbox |
 | `sandbox.rs` | Runs experiments and checks |
 | `review.rs` | Reviews of frontier candidates: reproduce, then judge |
+| `chat.rs` | The orchestrator that the operator talks to, and the actions it may take |
+| `quota.rs` | What is left of the subscriptions, read from their clients |
 | `worker.rs`, `astra.rs` | Model workers |
 
 ## Goal tree

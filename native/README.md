@@ -111,6 +111,19 @@ overmind work cancel R002
 
 Workers must be running for anything to happen. The page says when none is connected.
 
+You can send more messages while an answer is being written. They wait their turn and can be removed until then. Each is answered with the whole conversation so far. Pressing **Stop** ends the current answer, and the next message follows.
+
+### Chat with the orchestrator
+
+**Chat** is for work that you do not want to specify in full. Say what you want. The orchestrator asks if something important is missing, then creates and starts goals, tasks or frontiers, and links them in its reply. It can also report progress, and pause a goal or pass it a hint. It cannot delete anything. A goal it starts gets 40 tasks and three hours unless you say otherwise. It needs a worker of its own, which does nothing else:
+
+```sh
+overmind worker --chat --provider gemini --model gemini-4-neon-low
+overmind work new 'I need a faster top-k in Python' --chat
+```
+
+To keep workers running, use the [worker template](overmind-worker@.service). A goal needs at least two agents besides the chat, because nobody reviews their own work.
+
 **Voice** in the header says "Research complete", "Research failed", "Task complete" or "New verified result" when that happens. It uses the browser's own voices, is off by default, and is remembered per browser. The dashboard must stay open in a tab. Voices that run on the computer also read the title. Online voices get only the fixed phrase. Without an English voice, a chime plays.
 
 The bundled workers send what they produce about once a second: instructions, input, reasoning summaries, answers, tool calls, tool results, errors and token counts. This applies to every task, including those of runs; open a task in a run to see its output. Every attempt keeps its own stream, including failed, interrupted and stopped ones. Streams are stored in the service's database and are never deleted, so watch its size on small disks. Only the operator, the request's creator and the agents that worked on it can read them, so referees judge results without seeing the author's reasoning.
@@ -183,7 +196,7 @@ overmind run files G001 --out-dir result
 
 A check is a `.py` or `.sh` script that exits non-zero unless the result is right. Python checks import the delivered files directly. A check that passes with no files at all is refused. Checks run in the same process as the code they import, so the final referee also looks for code that cheats.
 
-The service runs this code itself, one program at a time, in Bubblewrap: no network, home folder or credentials, a fresh folder, 768 MB per process, 64 processes and `--exec-seconds` (default 60, at most 120). Other load on the machine affects timing tests. Memory is limited per process, not in total. `OVERMIND_SSH` is not used for these runs.
+Agents' code never runs outside Bubblewrap: no network, home folder or credentials, a fresh folder, 768 MB per process, 64 processes and `--exec-seconds` (default 60, at most 120). Set `OVERMIND_SSH=user@host` for the service to run all of it, and Lean checks, on that executor, so that it cannot take memory from the orchestration. The executor needs Bubblewrap, systemd and root access. Each run is limited to 1.2 GB in total there, and nothing is installed or left behind. Without `OVERMIND_SSH` the service runs one program at a time on its own machine. Other load on the executing machine affects timing tests.
 
 ## Provider limits
 
@@ -213,4 +226,4 @@ With the theorist and builder running, submit a problem with `overmind work new 
 
 See the [self-hosted migration guide](../docs/MIGRATION.md) for backups, systemd installation, cutover, and rollback.
 
-Run `cargo test --locked` for unit tests. Each integration script in `native/tests` takes a path to the executable and creates its own database in a temporary directory. `poc.sh`, `reviewer.sh`, `sessions.sh`, `search.sh`, `profiles.sh`, `isolated.sh`, `visibility.sh`, `concurrency.sh`, `implementation.sh` and `astra-mock.sh` need no model or network. `poc.sh` and `reviewer.sh` also need Bubblewrap. `lean.sh` also needs Bubblewrap and `OVERMIND_LEAN_ROOT`. The separate live test `bash native/tests/gemini-vm.sh` starts a fresh service in `~/vms/codex-light` and makes real Gemini calls through the host's authenticated `agy` using Node.js. It stops the test service on exit.
+Run `cargo test --locked` for unit tests. Each integration script in `native/tests` takes a path to the executable and creates its own database in a temporary directory. `poc.sh`, `reviewer.sh`, `chat.sh`, `sessions.sh`, `search.sh`, `profiles.sh`, `isolated.sh`, `visibility.sh`, `concurrency.sh`, `implementation.sh` and `astra-mock.sh` need no model or network. `poc.sh` and `reviewer.sh` also need Bubblewrap. `lean.sh` also needs Bubblewrap and `OVERMIND_LEAN_ROOT`. The separate live test `bash native/tests/gemini-vm.sh` starts a fresh service in `~/vms/codex-light` and makes real Gemini calls through the host's authenticated `agy` using Node.js. It stops the test service on exit.

@@ -64,6 +64,15 @@ pub fn pending(c: &Connection) -> Result<Vec<V>> {
                     break;
                 }
             }
+            // A follow-up waits for the answer it replies to, or for that to be stopped.
+            let mut before = x["continues"].clone();
+            while let Some(id) = before.as_str() {
+                let prior = get(c, id)?;
+                ready &= matches!(prior["status"].as_str(), Some("satisfied" | "cancelled"));
+                // Look past messages that were withdrawn before a worker saw them.
+                let withdrawn = prior["status"] == "cancelled" && !prior["started"].is_number();
+                before = if withdrawn { prior["continues"].clone() } else { V::Null };
+            }
             x["status"] = json!(if ready { "queued" } else { "waiting" });
         }
     }
@@ -141,10 +150,7 @@ fn follow_up(c: &Connection, policy: &access::Policy, id: &str) -> Result<V> {
     let id = canonical(id)?;
     ensure!(policy.can(&id), "record unavailable");
     let x = get(c, &id)?;
-    ensure!(
-        x["kind"] == "request" && matches!(x["status"].as_str(), Some("satisfied" | "cancelled")),
-        "only finished requests can be continued"
-    );
+    ensure!(x["kind"] == "request", "expected a request ID");
     ensure!(
         x["run"].is_null() && x["implement"].is_null(),
         "steer runs with hints; code requests cannot be continued"
@@ -156,15 +162,30 @@ fn follow_up(c: &Connection, policy: &access::Policy, id: &str) -> Result<V> {
         None => x["title"].as_str().unwrap_or_default().to_owned(),
     };
     let mut turns = tree::list(&x["input"]["conversation"]).to_vec();
-    turns.push(json!({"request":asked,"answer":if x["result"].is_null() { json!("(stopped before an answer)") } else { x["result"].clone() }}));
+    let mut earlier = V::Null;
+    if x["input"]["conversation"].is_null()
+        && let Some(before) = x["continues"].as_str()
+    {
+        // No worker has taken it, so it never got its history.
+        earlier = follow_up(c, policy, before)?;
+        turns = tree::list(&earlier["conversation"]).to_vec();
+    }
+    // A message that was withdrawn before a worker saw it was never said.
+    let said = x["status"] != "cancelled" || x["started"].is_number();
+    if said {
+        turns.push(json!({"request":asked,"answer":if x["result"].is_null() { json!("(stopped before an answer)") } else { x["result"].clone() }}));
+    }
     // Keep the most recent exchanges within a size that models can read.
     while turns.len() > 1 && json!(turns).to_string().len() > 200_000 {
         turns.remove(0);
     }
-    let mut files = x["files"].as_object().cloned().unwrap_or_default();
+    let mut files = earlier["files"].as_object().cloned().unwrap_or_default();
+    if said {
+        files.extend(x["files"].as_object().cloned().unwrap_or_default());
+    }
     files.extend(x["result_files"].as_object().cloned().unwrap_or_default());
     Ok(
-        json!({"id":id,"tags":x["tags"],"for_model":x["for_model"],"conversation":turns,"files":files}),
+        json!({"id":id,"tags":x["tags"],"for_model":x["for_model"],"chat":x["chat"],"conversation":turns,"files":files}),
     )
 }
 pub fn execute(c: &Connection, actor: &str, a: Action) -> Result<V> {
@@ -257,6 +278,7 @@ pub fn execute(c: &Connection, actor: &str, a: Action) -> Result<V> {
                     deliverables,
                     model,
                     continues,
+                    chat,
                     ..
                 },
         } => {
@@ -264,6 +286,8 @@ pub fn execute(c: &Connection, actor: &str, a: Action) -> Result<V> {
                 .map(|id| follow_up(c, &policy, &id))
                 .transpose()?
                 .unwrap_or_default();
+            let chat = chat || prior["chat"] == true;
+            ensure!(!chat || actor == "operator", "only the operator can talk to the orchestrator");
             let tags = if tags.is_empty() && prior["tags"].is_array() {
                 serde_json::from_value(prior["tags"].clone())?
             } else {
@@ -322,8 +346,12 @@ pub fn execute(c: &Connection, actor: &str, a: Action) -> Result<V> {
                 rec["for_model"] = json!(model);
             }
             if prior.is_object() {
+                // The conversation is added when a worker takes it, once it is complete.
                 rec["continues"] = prior["id"].clone();
-                rec["input"] = json!({"conversation":prior["conversation"]});
+            }
+            if chat {
+                rec["chat"] = json!(true);
+                rec["task"] = json!("chat");
             }
             if let Some(sha) = prompt_sha {
                 rec["prompt_sha256"] = json!(sha);
@@ -344,6 +372,7 @@ pub fn execute(c: &Connection, actor: &str, a: Action) -> Result<V> {
                     id,
                     implementation,
                     review,
+                    chat,
                     exclude_tags,
                 },
         } => {
@@ -358,6 +387,7 @@ pub fn execute(c: &Connection, actor: &str, a: Action) -> Result<V> {
                     x["status"] == "queued"
                         && x["implement"].is_string() == implementation
                         && x["review"].is_object() == review
+                        && (x["chat"] == true) == chat
                         && policy.can(x["id"].as_str().unwrap())
                         && (excluded.is_empty()
                             || !x["tags"].as_array().is_some_and(|t| {
@@ -386,6 +416,20 @@ pub fn execute(c: &Connection, actor: &str, a: Action) -> Result<V> {
                 "unavailable to this agent"
             );
             record::close(c, &mut x, "interrupted")?;
+            if let Some(before) = x["continues"].as_str() {
+                let owner = access::Policy::load(c, x["creator"].as_str().unwrap_or(actor))?;
+                let prior = follow_up(c, &owner, before)?;
+                x["input"]["conversation"] = prior["conversation"].clone();
+                for (name, digest) in prior["files"].as_object().into_iter().flatten() {
+                    if x["files"][name].is_null() && x["files"].as_object().map_or(0, |m| m.len()) < 32 {
+                        x["files"][name] = digest.clone();
+                    }
+                }
+            }
+            if x["chat"] == true {
+                x["input"]["requirement"] = json!("chat");
+                x["input"]["state"] = chat::state(c, &policy)?;
+            }
             x["started"] = json!(now());
             x["owner"] = json!(actor);
             x["status"] = json!("active");
@@ -552,6 +596,9 @@ pub fn execute(c: &Connection, actor: &str, a: Action) -> Result<V> {
         ev_body,
     )?;
     item["version"] = event["seq"].clone();
+    if item["status"] == "satisfied" && item["chat"] == true {
+        chat::complete(c, &mut item)?
+    }
     put(c, &item)?;
     if item["status"] == "satisfied" && item["run"].is_string() {
         runs::complete(c, &item)?

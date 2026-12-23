@@ -60,8 +60,8 @@ struct State {
     auth: Option<auth::UiAuth>,
     conn: Mutex<Connection>,
     wake: mpsc::Sender<Wake>,
-    /// When each agent last called, and last asked for work.
-    seen: Mutex<BTreeMap<String, (i64, i64)>>,
+    /// When each agent last called, last asked for work, and last asked for chats.
+    seen: Mutex<BTreeMap<String, (i64, i64, i64)>>,
 }
 impl State {
     fn session_valid(&self, req: &Request) -> bool {
@@ -127,7 +127,7 @@ impl State {
                 .as_str()
                 .filter(|_| runs::needs_kernel(&t, result));
             let reviews = t["review"].is_object();
-            if prop.is_some() || reviews || t["input"]["requirement"] == "poc" {
+            if prop.is_some() || reviews || t["chat"] == true || t["input"]["requirement"] == "poc" {
                 ensure!(
                     t["status"] == "active"
                         && t["owner"] == actor
@@ -139,6 +139,9 @@ impl State {
                 let observed = if let Some(prop) = prop {
                     lean::check(prop, result)?;
                     Some(prop.to_owned())
+                } else if t["chat"] == true {
+                    chat::vet(result)?;
+                    None
                 } else if reviews {
                     review::observe(&t, result, &evidence)?.map(|v| v.to_string())
                 } else {
@@ -238,19 +241,24 @@ impl State {
         if path == "/api/agent" && method == "POST" {
             let action = serde_json::from_value(body)?;
             // Asking for work or sending output shows that a worker is connected.
-            let works = matches!(
-                action,
-                Action::Record { .. }
-                    | Action::Work {
-                        command: Work::Claim { .. }
-                    }
-            );
+            let (works, chats) = match &action {
+                Action::Record { .. } => (true, true),
+                Action::Work {
+                    command: Work::Claim { implementation, review, chat, .. },
+                } => (!implementation && !review && !chat, *chat),
+                _ => (false, false),
+            };
+            // Output shows only that whatever the worker does is still going on.
+            let output = matches!(action, Action::Record { .. });
             {
                 let mut seen = self.seen.lock().unwrap();
                 let entry = seen.entry(actor.to_owned()).or_default();
                 entry.0 = now();
-                if works {
+                if works && (!output || entry.1 > 0) {
                     entry.1 = now()
+                }
+                if chats && (!output || entry.2 > 0) {
+                    entry.2 = now()
                 }
             }
             if let Action::Wait { timeout, after } = action {
@@ -290,11 +298,11 @@ impl State {
                 let mut agents = vec![];
                 for m in tree::list(&access::settings(&db)?) {
                     for a in tree::list(&m["agents"]) {
-                        let (last, asked) = seen
+                        let (last, asked, chats) = seen
                             .get(a.as_str().unwrap_or_default())
                             .copied()
                             .unwrap_or_default();
-                        agents.push(json!({"name":a,"model":m["model"],"seen":last,"waiting":asked > now() - 20}));
+                        agents.push(json!({"name":a,"model":m["model"],"seen":last,"waiting":asked > now() - 20,"chats":chats > now() - 20}));
                     }
                 }
                 v["agents"] = json!(agents);
@@ -341,6 +349,7 @@ impl State {
                         deliverables: vec![],
                         model: body["model"].as_str().map(str::to_owned),
                         continues: body["continues"].as_str().map(str::to_owned),
+                        chat: body["chat"] == true,
                     },
                 },
             ),

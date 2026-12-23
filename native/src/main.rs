@@ -1,6 +1,7 @@
 mod access;
 mod astra;
 mod auth;
+mod chat;
 mod db;
 mod frontier;
 mod lean;
@@ -113,6 +114,9 @@ enum Command {
         /// Only verify other agents' frontier candidates, by reproducing them
         #[arg(long, conflicts_with = "implementation")]
         reviewer: bool,
+        /// Only answer as the orchestrator that people chat with
+        #[arg(long, conflicts_with_all = ["implementation", "reviewer"])]
+        chat: bool,
         /// Skip work items carrying any of these tags (non-Astra workers default to pure-math; pass "" to disable)
         #[arg(long, value_delimiter = ',')]
         exclude_tags: Option<Vec<String>>,
@@ -360,9 +364,17 @@ enum Work {
         #[arg(long, value_name = "ID")]
         #[serde(default)]
         continues: Option<String>,
+        /// Talk to the orchestrator, which can create and start goals for you (operator)
+        #[arg(long, conflicts_with_all = ["implement", "depends_on", "frontier"])]
+        #[serde(default)]
+        chat: bool,
     },
     Claim {
         id: Option<String>,
+        /// Claim only messages to the orchestrator
+        #[arg(long, conflicts_with_all = ["implementation", "review"])]
+        #[serde(default)]
+        chat: bool,
         /// Claim only implementation requests
         #[arg(long)]
         #[serde(default)]
@@ -663,16 +675,18 @@ fn main() -> Result<()> {
                 once,
                 implementation,
                 reviewer,
+                chat,
                 exclude_tags,
             } = args
             {
+                let lane = if chat { "chat" } else if reviewer { "review" } else { "" };
                 if provider == "astra" {
                     let excluded = exclude_tags.unwrap_or_default();
                     let excluded: Vec<_> = excluded
                         .into_iter()
                         .filter(|s| !s.trim().is_empty())
                         .collect();
-                    return astra::drive(&profile, &model, once, implementation, reviewer, &excluded);
+                    return astra::drive(&profile, &model, once, implementation, lane, &excluded);
                 }
                 ensure!(
                     !implementation,
@@ -682,7 +696,7 @@ fn main() -> Result<()> {
                     Some(v) => v.into_iter().filter(|s| !s.trim().is_empty()).collect(),
                     None => vec!["pure-math".to_owned()],
                 };
-                return worker::drive(&profile, &model, &provider, once, reviewer, &excluded);
+                return worker::drive(&profile, &model, &provider, once, lane, &excluded);
             }
             if let Command::Client(mut action) = args {
                 match &mut action {

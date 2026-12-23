@@ -207,7 +207,7 @@ fn list(c: &Connection) -> Result<V> {
     }
     Ok(json!(v))
 }
-fn create(c: &Connection, actor: &str, b: &V) -> Result<V> {
+pub fn create(c: &Connection, actor: &str, b: &V) -> Result<V> {
     let id = allocate(c, "G", "run")?;
     let mut b = b.clone();
     b["models"] = team(&b["team"])?;
@@ -1015,6 +1015,7 @@ fn queue(
                 deliverables: vec![],
                 model: None,
                 continues: None,
+                chat: false,
             },
         },
     )
@@ -1400,7 +1401,7 @@ pub fn complete(c: &Connection, t: &V) -> Result<()> {
     reconcile(c, &mut r)?;
     put(c, &r)
 }
-fn command(c: &Connection, actor: &str, id: &str, b: &V) -> Result<V> {
+pub fn command(c: &Connection, actor: &str, id: &str, b: &V) -> Result<V> {
     let mut r = load(c, id)?;
     ensure!(
         actor == "operator" || r["owner"] == actor,

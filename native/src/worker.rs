@@ -318,7 +318,7 @@ pub fn drive(
     model: &str,
     provider: &str,
     once: bool,
-    reviewer: bool,
+    lane: &str,
     exclude_tags: &[String],
 ) -> Result<()> {
     let mut failures = 0;
@@ -338,7 +338,8 @@ pub fn drive(
                 command: Work::Claim {
                     id: None,
                     implementation: false,
-                    review: reviewer,
+                    review: lane == "review",
+                    chat: lane == "chat",
                     exclude_tags: exclude_tags.to_vec(),
                 },
             },

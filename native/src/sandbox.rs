@@ -53,60 +53,108 @@ fn shorten(text: &str) -> String {
     let tail: String = text.chars().skip(n - SHOWN * 3 / 4).collect();
     format!("{head}\n… {} characters left out …\n{tail}", n - SHOWN)
 }
-/// Runs `script` from `check` with `files` as the writable working directory.
-/// Returns the exit code, output, duration and whether it ran out of time.
-pub fn run(files: &V, check: &V, script: &str, seconds: i64) -> Result<V> {
-    let _turn = BUSY.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = tempfile::tempdir()?;
-    let (src, tests, log) = (dir.path().join("src"), dir.path().join("check"), dir.path().join("log"));
-    fs::create_dir(&src)?;
-    fs::create_dir(&tests)?;
-    place(&src, files)?;
-    place(&tests, check)?;
+/// Runs on the executor: unpacks the files from standard input, runs Bubblewrap with
+/// the given arguments under a total memory limit, and reports the exit code and
+/// milliseconds on a last line. Nothing is installed there and nothing is left behind.
+const REMOTE: &str = r#"set -u
+d=$(mktemp -d) || exit 90
+trap 'rm -rf "$d"' EXIT
+head -c 3000000 | tar -x --no-same-owner -C "$d" || exit 91
+chmod -R a+rX "$d"
+seconds=$1; shift; args=()
+for a; do case $a in @SRC) a=$d/src;; @CHECK) a=$d/check;; esac; args+=("$a"); done
+begun=$(date +%s%N)
+systemd-run --quiet --wait --pipe --collect -p MemoryMax=1200M -p MemorySwapMax=0 -p TasksMax=80 \
+  -p CPUQuota=400% -p RuntimeMaxSec=$((seconds + 10)) -- /usr/bin/timeout -k 2 "$seconds" \
+  /usr/bin/bwrap "${args[@]}" </dev/null 2>&1 | { head -c 1000000 >"$d/out"; cat >/dev/null; }
+code=${PIPESTATUS[0]}
+ended=$(date +%s%N)
+cat "$d/out"
+printf '\novermind-exit %s %s\n' "$code" "$(((ended - begun) / 1000000))""#;
+
+/// Bubblewrap arguments: no network, home directory or credentials. The files are in
+/// the writable /work, the checks in the read-only /check.
+fn jail(src: &str, check: &str, script: &str, seconds: i64) -> Vec<String> {
     let program = if script.ends_with(".sh") { "bash" } else { "python3 -B" };
-    // Checks stay in a read-only directory of their own.
     let start = format!("printf '{READY}' && cp -r /src/. /work && exec {program} \"$1\"").replace('\n', "\\n");
+    let cpu = format!("--cpu={seconds}");
+    [
+        "--unshare-all", "--die-with-parent", "--new-session", "--cap-drop", "ALL", "--clearenv",
+        "--setenv", "PATH", "/usr/bin", "--setenv", "HOME", "/tmp",
+        "--setenv", "PYTHONPATH", "/work", "--setenv", "PYTHONUNBUFFERED", "1",
+        "--setenv", "LC_ALL", "C.UTF-8",
+        "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin",
+        "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
+        "--proc", "/proc", "--dev", "/dev",
+        "--size", "33554432", "--tmpfs", "/tmp", "--size", "67108864", "--tmpfs", "/work",
+        "--ro-bind", src, "/src", "--ro-bind", check, "/check",
+        "--chdir", "/work", "--", "/usr/bin/prlimit",
+        "--nproc=64", "--as=805306368", "--fsize=16777216", "--core=0", &cpu,
+        "--", "/bin/sh", "-c", &start, "sh", script,
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+/// Runs the jail on the executor. Returns the exit code, seconds and output.
+fn remote(host: &str, dir: &std::path::Path, script: &str, seconds: i64) -> Result<(i32, f64, String)> {
+    let bundle = dir.join("bundle.tar");
+    let packed = Command::new("tar").arg("-cf").arg(&bundle).arg("-C").arg(dir).args(["src", "check"]).status()?;
+    ensure!(packed.success(), "cannot pack the files");
+    let mut line = vec!["bash".to_owned(), "-c".into(), REMOTE.into(), "overmind".into(), seconds.to_string()];
+    line.extend(jail("@SRC", "@CHECK", script, seconds));
+    let line = line.iter().map(|s| astra::quote(s)).collect::<Vec<_>>().join(" ");
+    let done = Command::new("/usr/bin/timeout")
+        .args(["-k", "2", &(seconds + 40).to_string(), "ssh", "-T", "-oBatchMode=yes", "-oConnectTimeout=8", "--", host, &line])
+        .stdin(fs::File::open(&bundle)?)
+        .output()?;
+    let text = String::from_utf8_lossy(&done.stdout).into_owned();
+    let end = text.trim_end().rsplit_once("\novermind-exit ").and_then(|(out, end)| {
+        let (code, ms) = end.split_once(' ')?;
+        Some((code.parse().ok()?, ms.parse::<f64>().ok()? / 1000.0, out.to_owned()))
+    });
+    end.with_context(|| {
+        format!("sandbox unavailable: the executor did not answer ({}). {}", done.status, String::from_utf8_lossy(&done.stderr).trim())
+    })
+}
+fn local(dir: &std::path::Path, script: &str, seconds: i64) -> Result<(i32, f64, String)> {
+    let _turn = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+    let log = dir.join("log");
     let out = fs::File::create(&log)?;
     let begun = std::time::Instant::now();
-    let limit = seconds.to_string();
     let status = Command::new("/usr/bin/timeout")
         .env_clear()
         .env("PATH", "/usr/bin")
-        .args(["-k", "2", &limit])
+        .args(["-k", "2", &seconds.to_string()])
         // If memory runs out, this goes first.
-        .args(["/usr/bin/choom", "-n", "1000", "--"])
-        .args(["/usr/bin/bwrap", "--unshare-all", "--die-with-parent", "--new-session"])
-        .args(["--cap-drop", "ALL", "--clearenv"])
-        .args(["--setenv", "PATH", "/usr/bin", "--setenv", "HOME", "/tmp"])
-        .args(["--setenv", "PYTHONPATH", "/work", "--setenv", "PYTHONUNBUFFERED", "1"])
-        .args(["--setenv", "LC_ALL", "C.UTF-8"])
-        .args(["--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin"])
-        .args(["--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64"])
-        .args(["--proc", "/proc", "--dev", "/dev"])
-        .args(["--size", "33554432", "--tmpfs", "/tmp"])
-        .args(["--size", "67108864", "--tmpfs", "/work"])
-        .arg("--ro-bind")
-        .arg(&src)
-        .arg("/src")
-        .arg("--ro-bind")
-        .arg(&tests)
-        .arg("/check")
-        .args(["--chdir", "/work", "--", "/usr/bin/prlimit"])
-        .args(["--nproc=64", "--as=805306368", "--fsize=16777216", "--core=0"])
-        .args([&format!("--cpu={seconds}"), "--", "/bin/sh", "-c", &start, "sh", script])
+        .args(["/usr/bin/choom", "-n", "1000", "--", "/usr/bin/bwrap"])
+        .args(jail(&dir.join("src").to_string_lossy(), &dir.join("check").to_string_lossy(), script, seconds))
         .stdin(Stdio::null())
         .stderr(out.try_clone()?)
         .stdout(out)
         .status()?;
-    let took = begun.elapsed();
-    let output = String::from_utf8_lossy(&fs::read(&log)?).into_owned();
+    let took = begun.elapsed().as_millis() as f64 / 1000.0;
+    let exit = status.code().or(status.signal().map(|s| 128 + s)).unwrap_or(255);
+    Ok((exit, took, String::from_utf8_lossy(&fs::read(&log)?).into_owned()))
+}
+/// Runs `script` from `check` with `files` as the writable working directory, on the
+/// executor at OVERMIND_SSH if there is one. Returns the exit code, output, duration
+/// and whether it ran out of time.
+pub fn run(files: &V, check: &V, script: &str, seconds: i64) -> Result<V> {
+    let dir = tempfile::tempdir()?;
+    for (name, content) in [("src", files), ("check", check)] {
+        fs::create_dir(dir.path().join(name))?;
+        place(&dir.path().join(name), content)?;
+    }
+    let host = env::var("OVERMIND_SSH").ok().filter(|s| !s.is_empty());
+    let (exit, took, output) = match &host {
+        Some(host) => remote(host, dir.path(), script, seconds)?,
+        None => local(dir.path(), script, seconds)?,
+    };
     // A sandbox that does not start says nothing about the program.
     let Some(output) = output.strip_prefix(READY) else {
-        bail!("sandbox unavailable ({status}): {}", shorten(&output))
+        bail!("sandbox unavailable (exit {exit}): {}", shorten(&output))
     };
-    let late = took.as_secs_f64() >= seconds as f64;
-    let exit = status.code().or(status.signal().map(|s| 128 + s)).unwrap_or(255);
-    Ok(json!({"exit":exit,"timeout":late && exit != 0,"seconds":took.as_millis() as f64 / 1000.0,"output":shorten(output)}))
+    Ok(json!({"exit":exit,"timeout":took >= seconds as f64 && exit != 0,"seconds":took,"output":shorten(output)}))
 }
 pub fn describe(name: &str, r: &V) -> String {
     let end = if r["timeout"] == true {

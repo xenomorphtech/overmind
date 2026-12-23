@@ -1,0 +1,23 @@
+# One model worker. The instance name is the agent. Put its arguments in
+# @DIRECTORY@/workers/NAME.env, for example:
+#   OVERMIND_PROFILE=atlas
+#   ARGS=--provider gemini --model gemini-4-neon-low
+[Unit]
+Description=Overmind worker %i
+After=network-online.target overmind.service
+Wants=network-online.target
+
+[Service]
+User=codex
+WorkingDirectory=@DIRECTORY@
+Environment=PATH=/home/codex/.local/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=@DIRECTORY@/workers/%i.env
+ExecStart=@DIRECTORY@/overmind worker $ARGS
+Restart=always
+RestartSec=20
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

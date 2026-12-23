@@ -167,7 +167,8 @@ footer:not(.busy) { height: 170px; } footer.closed { height: auto !important; } 
 #sessions { display: grid; grid-template-columns: 290px minmax(0, 1fr); height: 100%; background: var(--surface); }
 #sessions[hidden] { display: none; }
 #ses-side { display: flex; flex-direction: column; min-height: 0; background: var(--bg); border-right: 1px solid var(--line); }
-#ses-side > button { margin: 12px; }
+#ses-start { display: flex; gap: 8px; margin: 12px; }
+#ses-start button { flex: 1; }
 #ses-list { overflow: auto; min-height: 0; flex: 1; }
 #ses-list button { display: grid; gap: 3px; width: 100%; text-align: left; border: 0; border-radius: 0; background: none; padding: 9px 14px; }
 #ses-list button:hover { background: var(--sunken); }
@@ -183,6 +184,11 @@ footer:not(.busy) { height: 170px; } footer.closed { height: auto !important; } 
 #ses-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
 #ses-body .asked { justify-self: end; max-width: 85%; background: var(--accent-bg); border-radius: 12px; padding: 9px 14px;
   white-space: pre-wrap; overflow-wrap: anywhere; max-height: 420px; overflow: auto; }
+.made { display: flex; align-items: center; gap: 10px; border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; }
+.made .link { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.queued-msg { justify-self: end; color: var(--muted); font-size: 12.5px; }
+.workrow { display: flex; width: 100%; text-align: left; border: 0; border-radius: 0; background: none; font: inherit; color: inherit; cursor: pointer; }
+.workrow:hover { background: var(--sunken); }
 #ses-form { border-top: 1px solid var(--line); padding: 10px 20px 14px; }
 #ses-form textarea { display: block; font-family: var(--sans); font-size: 14px; max-height: 40vh; }
 #ses-tools { display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; font-size: 13px; }
@@ -195,7 +201,7 @@ footer:not(.busy) { height: 170px; } footer.closed { height: auto !important; } 
 @media (max-width: 800px) {
   #sessions { grid-template-columns: minmax(0, 1fr); grid-template-rows: 150px minmax(0, 1fr); }
   #ses-side { border-right: 0; border-bottom: 1px solid var(--line); }
-  #ses-side > button { margin: 6px 12px; }
+  #ses-start { margin: 6px 12px; }
   #ses-bar, #ses-scroll, #ses-form { padding-inline: 12px; }
 }
 #events { overflow-y: auto; flex: 1; padding: 6px 14px; font-family: var(--mono); font-size: 12px; }
@@ -301,7 +307,7 @@ body:not(.overview) #workboard {display:none}
 .meter {display:flex;gap:3px;margin-top:7px}
 .meter i {flex:1;max-width:44px;height:5px;border-radius:3px;background:var(--line)}
 .meter i.on {background:var(--accent)}
-#quota-panel h2 {margin-top:0}
+#quota-panel h2, #quota-panel[hidden] + h2 {margin-top:0}
 .left {display:grid;grid-template-columns:1fr auto;gap:2px 10px;margin-top:6px;font-size:13px}
 .left .bar {grid-column:1/-1;height:5px;border-radius:3px;background:var(--line);overflow:hidden}
 .left .bar i {display:block;height:100%;background:var(--ok)}
@@ -434,7 +440,8 @@ body.signed-out > :not(#signin) { display: none !important; }
   <button id="b-voice" class="quiet" aria-pressed="false" title="Say when research finishes">Voice off</button>
   <button id="b-settings" class="quiet">Settings</button>
   <button id="b-new">New run</button>
-  <button class="primary" id="b-add-work">Add work</button>
+  <button id="b-add-work">Add work</button>
+  <button class="primary" id="b-chat" title="Say what you want. The orchestrator sets up the goals.">Chat</button>
   <form id="f-out" method="post" action="/logout" hidden><button class="quiet">Sign out</button></form>
   <div id="runbar">
     <span id="runchip" class="chip"></span>
@@ -451,10 +458,10 @@ body.signed-out > :not(#signin) { display: none !important; }
 <main id="workboard">
   <div id="work-error" role="alert"></div>
   <section id="sessions" aria-label="Sessions" hidden>
-    <div id="ses-side"><button class="primary" id="ses-new">New session</button><div id="ses-list"></div></div>
+    <div id="ses-side"><div id="ses-start"><button class="primary" id="ses-chat">New chat</button><button id="ses-new">New task</button></div><div id="ses-list"></div></div>
     <div id="ses-main">
       <div id="ses-bar"><h2 id="ses-title"></h2><span id="ses-state"></span>
-        <label class="muted"><input type="checkbox" id="ses-detail" checked> Steps</label>
+        <label class="muted"><input type="checkbox" id="ses-detail"> Steps</label>
         <button id="ses-info">Details</button><button id="ses-stop" class="danger">Stop</button></div>
       <div id="ses-scroll"><div id="ses-body"></div></div>
       <form id="ses-form">
@@ -1127,6 +1134,7 @@ $("b-log").onclick = () => { const closed = $("log").classList.toggle("closed");
 /* ---------- polling ---------- */
 async function loadRuns(pick) {
   const runs = await api("/runs"), sel = $("runs");
+  S.runs = runs;
   const choices = runs.map(r => el("option", {value:r.id, text:short(r.statement, 65) + " · " + (r.driving ? "working" : r.status === "proved" && r.requirement !== "exact" ? (r.requirement === "poc" ? "completed" : "accepted") : r.status)}));
   sel.replaceChildren(el("option", {value:"", text:choices.length ? "Open a run…" : "No runs yet"}), ...choices);
   const [hashRun, hashTask] = location.hash.slice(1).split("/");
@@ -1147,10 +1155,27 @@ function markView(id) {
 $("nav-overview").onclick = () => showWork();
 $("nav-frontiers").onclick = () => showWork("frontiers");
 $("nav-sessions").onclick = () => openSession(Ses.id);
+$("b-chat").onclick = () => openSession(null, true);
+/* Every page has an address, so the browser's Back button works. */
+let routing = false;
+function setHash(hash) {
+  const url = location.pathname + location.search + (hash ? "#" + hash : "");
+  if (location.hash.slice(1) !== hash) history[routing ? "replaceState" : "pushState"](null, "", url);
+}
+window.addEventListener("popstate", () => {
+  const [page, item] = location.hash.slice(1).split("/");
+  if (S.rid ? page === S.rid : page === "sessions" ? !$("sessions").hidden && (item || "") === (Ses.id || "")
+    : page === "frontiers" ? !$("frontier-page").hidden : !page && $("nav-overview").hasAttribute("aria-current")) return;
+  document.querySelectorAll("dialog[open]").forEach((d) => d.close());
+  routing = true;
+  try { page === "sessions" ? openSession(item) : /^G\d+$/.test(page) ? openRun(page) : showWork(page === "frontiers" ? page : "overview"); }
+  finally { routing = false; }
+  if (S.rid) $("runs").value = S.rid;
+});
 function showWork(page = "overview") {
   const full = page === "frontiers";
   S.rid = null; S.snap = null;
-  history.replaceState(null, "", location.pathname + location.search + (page === "overview" ? "" : "#" + page));
+  if (page !== "sessions") setHash(page === "overview" ? "" : page);
   document.body.classList.add("overview");
   $("runs").value = "";
   markView("nav-" + page);
@@ -1414,21 +1439,14 @@ async function openWork(item) {
   if ((x.depends_on || []).length) addKv("Depends on", x.depends_on.join(", "));
 
   const kids = [
-    el("h2", {text: x.id + " · " + x.title}),
+    el("h2", {text: short(x.title, 160)}),
     el("div", {style: "display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:12px"},
       ...metaChips,
       el("span", {style: "margin-left:auto"}),
-      el("button", {text: "Output", onclick: () => { if (x.run) return viewAttempt(x.id); $("d-view").close(); openSession(x.id); }}),
+      el("button", {text: x.run ? "Full output" : "Open conversation", onclick: () => { if (x.run) return viewAttempt(x.id); $("d-view").close(); openSession(x.id); }}),
       el("button", {text: "Refresh", onclick: () => openWork(x.id)})),
-    el("dl.kv", {}, ...kv),
   ];
 
-  if (x.title && x.title.length > 120) {
-    kids.push(el("h3", {text: "Request"}), el("div.box", {style: "max-height:none", text: x.title}));
-  }
-  if (x.prompt_sha256) {
-    kids.push(el("h3", {text: "Prompt brief"}), artifactRow("PROMPT.md", x.prompt_sha256));
-  }
 
   let copyText = typeof x.result === "string" ? x.result : (x.result ? JSON.stringify(x.result, null, 2) : "");
   if (x.result != null && x.result !== "") {
@@ -1463,6 +1481,13 @@ async function openWork(item) {
     kids.push(el("h3", {text: "Input files"}),
       ...Object.entries(x.files).map(([name, digest]) => artifactRow(name, digest)));
   }
+  if (x.title && x.title.length > 120) {
+    kids.push(el("h3", {text: "Request"}), el("div.box", {style: "max-height:none", text: x.title}));
+  }
+  if (x.prompt_sha256) {
+    kids.push(el("h3", {text: "Prompt brief"}), artifactRow("PROMPT.md", x.prompt_sha256));
+  }
+  kids.push(el("details", {}, el("summary", {text: "Details"}), el("dl.kv", {}, ...kv)));
   kids.push(error);
   show(kids, copyText || undefined);
 }
@@ -1476,7 +1501,7 @@ async function refreshWork(force) {
     const d = await api("/work");
     $("work-error").textContent = "";
     if (d.now) S.skew = d.now - Date.now() / 1000;
-    const key = JSON.stringify({...d, now: 0, agents: (d.agents || []).map((a) => [a.name, a.model, a.waiting])});
+    const key = JSON.stringify({...d, now: 0, runs: S.runs, agents: (d.agents || []).map((a) => [a.name, a.model, a.waiting, a.chats])});
     if (key === boardKey) return;
     S.work = d;
     drawSessions();
@@ -1538,18 +1563,30 @@ async function refreshWork(force) {
     $("comms-signal").replaceChildren(...Array.from({length:Math.min(d.capacity,12)},(_,i)=>
       el(i<active.length ? "i.busy" : "i")));
     $("queue-total").textContent = pending.filter(x=>x.status==="queued").length + " queued";
-    $("queue-note").textContent = d.automatic ? "Eligible requests start workstreams automatically." : "Automatic dispatch is off.";
-    const row = x => {
-      const meta = [x.owner, x.demand ? "requested by " + x.demand : null].filter(Boolean).join(" · ");
-      return el("div.row",{}, el("button.link.key",{text:x.id, onclick:()=>openWork(x)}),
-        el("div.grow",{},x.run ? link(x.run,x.title) : el("button.link.title",{text:x.title,title:x.title,onclick:()=>openSession(x.id)}),
-          !!(meta || (x.tags || []).length) && el("div.subtitle",{}, meta && el("span",{text:meta}), (x.tags || []).map(t => el("span.chip.tag", {text: t})))),
-        ["high","critical"].includes(x.priority) && priorityChip(x),
-        el("span.chip" + ({satisfied:".proved",failed:".refuted",waiting:".pending"}[x.status] || ""),{text:x.status}));
-    };
-    $("work-items").replaceChildren(...(pending.length ? pending.map(row) : [el("div.row.muted",{text:"Nothing is waiting."})]));
-    $("completed-count").textContent = "Completed · " + completed.length;
-    $("completed-work").replaceChildren(...completed.map(row));
+    const connected = (d.agents || []).filter(a => a.waiting || d.items.some(x => x.owner === a.name && x.status === "active")).length;
+    $("queue-note").textContent = connected ? connected + (connected === 1 ? " worker takes" : " workers take") + " queued work automatically."
+      : "No worker is connected, so nothing starts. Run overmind worker, or start its service.";
+    // One target per row: a task opens its conversation, a part of a run opens the run.
+    const row = (open, key, title, meta, chip, tags) => el("button.row.workrow",{onclick:open},el("span.key",{text:key}),
+      el("div.grow",{},el("span.title",{text:title,title}),
+        !!(meta || (tags || []).length) && el("div.subtitle",{}, meta && el("span",{text:meta}), (tags || []).map(t => el("span.chip.tag", {text: t})))),
+      chip);
+    const statusText = {satisfied:"done",active:"working",cancelled:"stopped"};
+    const taskRow = x => row(() => x.run ? loadRuns(x.run) : x.implement ? openWork(x) : openSession(x.id), x.id, x.title,
+      [x.chat ? "chat" : x.implement ? "code" : "", x.owner, x.run && "part of " + x.run, x.finished && new Date(x.finished * 1000).toLocaleString()].filter(Boolean).join(" · "),
+      ["high","critical"].includes(x.priority) && !x.finished && !x.chat ? priorityChip(x) : el("span.chip" + ({satisfied:".proved",waiting:".pending"}[x.status] || ""),{text:statusText[x.status] || x.status}), x.tags);
+    const ended = {proved:["completed",".proved"],refuted:["refuted",".refuted"],failed:["failed",".refuted"]};
+    const runRow = r => row(() => loadRuns(r.id), r.id, r.statement, "goal · " + r.jobs + " tasks", el("span.chip" + ended[r.status][1],{text:ended[r.status][0]}), r.tags);
+    $("work-items").replaceChildren(...(pending.length ? pending.map(taskRow) : [el("div.row.muted",{text:"Nothing is waiting."})]));
+    // The parts of a run are listed in the run. Here it is one item.
+    const lastDone = new Map();
+    for (const x of completed) if (x.run) lastDone.set(x.run, Math.max(lastDone.get(x.run) || 0, x.finished || 0));
+    // A conversation is listed once, by its last message.
+    const replied = new Set(d.items.filter(x => x.continues && !withdrawn(x)).map(x => before(x)?.id));
+    const done = [...completed.filter(x => !x.run && !withdrawn(x) && !replied.has(x.id)).map(x => [x.finished || x.created || 0, taskRow(x)]),
+      ...(S.runs || []).filter(r => ended[r.status]).map(r => [lastDone.get(r.id) || r.created || 0, runRow(r)])].sort((a, b) => b[0] - a[0]);
+    $("completed-count").textContent = "Completed · " + done.length;
+    $("completed-work").replaceChildren(...done.map(x => x[1]));
     boardKey = key;
   } catch(e) { $("work-error").textContent = e.message; }
   finally { boardBusy = false; }
@@ -1615,7 +1652,7 @@ function openRun(rid) {
   markView();
   S.rid = rid; S.snap = null; S.sel = null; S.seq = 0; S.treeKey = ""; S.detailKey = ""; S.fitted = false; S.attempts = null;
   reconcile($("running"), []); $("queues").hidden = true; $("runcount").textContent = "";
-  location.hash = rid;
+  if (location.hash.slice(1).split("/")[0] !== rid) setHash(rid);
   $("events").replaceChildren(); $("nodes").replaceChildren(); $("edges").replaceChildren(); $("detail").replaceChildren();
   poll();
 }
@@ -1908,42 +1945,51 @@ async function viewAttempt(aid) {
 }
 
 /* ---------- sessions ---------- */
-const Ses = { id: null, logs: [], files: {}, drawn: "", timer: null, drafts: {} };
+const Ses = { id: null, chat: false, logs: [], files: {}, drawn: "", timer: null, drafts: {} };
 const workItem = (id) => S.work && S.work.items.find((x) => x.id === id);
+/* A queued message that was removed before any worker saw it. */
+const withdrawn = (x) => x && x.status === "cancelled" && !x.started && !!x.continues;
+function before(x) {
+  let p = workItem(x.continues);
+  while (withdrawn(p)) p = workItem(p.continues);
+  return p;
+}
 /* A session is a request and its follow-ups. Branches made from one request are separate sessions. */
 function sessionChain(id) {
   const chain = [];
-  for (let x = workItem(id); x && !chain.includes(x); x = workItem(x.continues)) chain.unshift(x);
+  for (let x = workItem(id); x && !chain.includes(x); x = before(x)) chain.unshift(x);
   return chain;
 }
 const running = (x) => x && (x.status === "active" || x.status === "queued" || x.status === "waiting");
 const stateChip = (x) => el("span.chip" + ({ satisfied: ".proved", active: ".working", cancelled: "" }[x.status] ?? ".pending"),
   { text: { satisfied: "done", active: "working", cancelled: "stopped" }[x.status] || x.status });
-function openSession(id) {
+function openSession(id, chat) {
   if (S.rid || $("sessions").hidden) showWork("sessions");
   const key = Ses.id || "";
   Ses.drafts[key] = $("ses-text").value;
-  Ses.id = id || null; Ses.drawn = "";
+  Ses.id = id || null; Ses.drawn = ""; Ses.chat = !!chat;
   $("ses-text").value = Ses.drafts[id || ""] || "";
   Ses.files = {}; drawFiles(); $("ses-error").textContent = "";
-  history.replaceState(null, "", location.pathname + location.search + "#sessions" + (id ? "/" + id : ""));
+  setHash("sessions" + (id ? "/" + id : ""));
   drawSessions();
-  if (!running(workItem(id))) $("ses-text").focus();
+  if (!$("ses-text").disabled) $("ses-text").focus();
 }
 function drawFiles() {
   $("ses-files").replaceChildren(...Object.keys(Ses.files).map((n) => el("button", { type: "button", text: n + " ×", title: "Remove", onclick: () => { delete Ses.files[n]; drawFiles(); } })));
 }
 function drawSessions() {
   if (!S.work || $("sessions").hidden) return;
-  const solo = S.work.items.filter((x) => !x.run), parents = new Set(solo.map((x) => x.continues));
+  const solo = S.work.items.filter((x) => !x.run && !withdrawn(x)), parents = new Set(solo.map((x) => before(x)?.id));
   const heads = solo.filter((x) => !parents.has(x.id)).sort((a, b) => (b.created || 0) - (a.created || 0) || b.id.localeCompare(a.id, undefined, { numeric: true }));
   $("ses-list").replaceChildren(...heads.map((x) => { const first = sessionChain(x.id)[0];
     return el("button", { "aria-current": x.id === Ses.id, onclick: () => openSession(x.id) }, el("b", { text: short(first.title, 90) }),
-      el("span", {}, stateChip(x), " " + [x.owner, x.id].filter(Boolean).join(" · "))); }), ...(heads.length ? [] : [el("p.muted", { style: "padding:0 14px", text: "No sessions yet." })]));
+      el("span", {}, stateChip(x), " " + [x.chat && "chat", x.owner, x.id].filter(Boolean).join(" · "))); }), ...(heads.length ? [] : [el("p.muted", { style: "padding:0 14px", text: "No sessions yet." })]));
   const chain = sessionChain(Ses.id), cur = chain[chain.length - 1];
-  $("ses-title").textContent = cur ? chain[0].title : "New session";
-  $("ses-state").replaceChildren(...(cur ? [stateChip(cur)] : []));
-  $("ses-info").hidden = !cur; $("ses-stop").hidden = !running(cur) || !!cur.run;
+  const chat = cur ? !!cur.chat : Ses.chat, working = chain.find(running);
+  $("ses-title").textContent = cur ? chain[0].title : chat ? "Chat with the orchestrator" : "New task";
+  $("ses-state").replaceChildren(...(cur ? [stateChip(working || cur)] : []));
+  $("ses-info").hidden = !cur; $("ses-stop").hidden = !working || !!cur.run;
+  $("ses-model").hidden = chat; $("ses-detail").parentElement.hidden = chat;
   const agents = S.work.agents || [], models = [...new Set(agents.map((a) => a.model))];
   const online = (m) => agents.some((a) => (!m || a.model === m) && (a.waiting || S.work.items.some((x) => x.owner === a.name && x.status === "active")));
   const opts = JSON.stringify([models, models.map(online)]);
@@ -1953,23 +1999,28 @@ function drawSessions() {
     $("ses-model").replaceChildren(el("option", { value: "", text: "Any model" }), ...models.map((m) => el("option", { value: m, text: m + (online(m) ? "" : " (offline)") })));
     $("ses-model").value = models.includes(keep) ? keep : "";
   }
-  const locked = cur && (running(cur) || cur.run || cur.implement);
+  const locked = cur && (cur.run || cur.implement || cur.review);
   $("ses-text").disabled = $("ses-send").disabled = $("ses-attach").disabled = $("ses-model").disabled = !!locked;
-  $("ses-text").placeholder = running(cur) ? "You can reply when this finishes, or press Stop." : locked ? "This kind of task has no follow-ups." : cur ? "Ask a follow-up. Enter sends, Shift+Enter adds a line." : "Describe a task. Enter sends, Shift+Enter adds a line.";
-  const want = cur && cur.status !== "active" && running(cur) ? cur.for_model || "" : $("ses-model").value;
-  $("ses-note").textContent = (!cur || running(cur) && cur.status !== "active" || !locked) && !online(want)
-    ? `No ${want || "model"} worker is connected, so tasks wait in the queue until one starts.` : "";
+  $("ses-text").placeholder = locked ? "This kind of task has no follow-ups." : working ? "Send another message. It waits until this answer is done."
+    : chat ? (cur ? "Reply. Enter sends, Shift+Enter adds a line." : "What do you want to find out or build? Enter sends, Shift+Enter adds a line.")
+    : cur ? "Ask a follow-up. Enter sends, Shift+Enter adds a line." : "Describe a task. Enter sends, Shift+Enter adds a line.";
+  const want = cur ? cur.for_model || "" : $("ses-model").value;
+  const ready = chat ? agents.some((a) => a.chats || S.work.items.some((x) => x.chat && x.owner === a.name && x.status === "active")) : online(want);
+  $("ses-note").textContent = !locked && !ready ? (chat ? "The orchestrator is not connected. Start it with overmind worker --chat. Messages wait until then."
+    : `No ${want || "model"} worker is connected, so tasks wait in the queue until one starts.`) : "";
   const key = chain.map((x) => x.id).join();
+  const blank = chat ? "new chat" : "new";
   if (Ses.drawn !== key || !cur) {
-    if (cur || Ses.drawn !== "new") {
-      Ses.drawn = cur ? key : "new";
+    if (cur || Ses.drawn !== blank) {
+      Ses.drawn = cur ? key : blank;
       Ses.logs = chain.map((x) => {
         const asked = el("div.asked", { text: x.title }), box = el("div.log" + ($("ses-detail").checked ? "" : ".brief")), end = el("div");
         if (x.prompt_sha256) api("/research/" + x.prompt_sha256).then((d) => { asked.textContent = d.text; }).catch(() => {});
-        return { id: x.id, asked, box, end, pull: outputLog(box, x.id), settled: false };
+        const shown = x.chat ? el("details", {}, el("summary.muted", { text: "How it got there" }), box) : box;
+        return { id: x.id, chat: x.chat, asked, shown, box, end, pull: outputLog(box, x.id), settled: false };
       });
-      $("ses-body").replaceChildren(...(cur ? Ses.logs.flatMap((l) => [l.asked, l.box, l.end])
-        : [el("p.muted", { text: "Give a task to a connected worker and watch what it writes. Every session keeps its full output, including failed attempts." })]));
+      $("ses-body").replaceChildren(...(cur ? Ses.logs.flatMap((l) => l.chat ? [l.asked, l.end, l.shown] : [l.asked, l.shown, l.end])
+        : [el("p.muted", { text: chat ? "Describe what you want in your own words. The orchestrator asks if something important is missing, then creates and starts the goals, tasks or frontiers. It can also tell you how things are going, and pause or steer a goal." : "Give a task to a connected worker and watch what it writes. Every session keeps its full output, including failed attempts." })]));
       Ses.fresh = true;
       pullSession();
     }
@@ -1992,11 +2043,18 @@ async function pullSession() {
         l.settled = true;
         const text = typeof x.result === "string" ? x.result : x.result ? JSON.stringify(x.result, null, 2) : "", files = Object.entries(x.result_files || {});
         l.end.className = "log";
+        if (l.chat) {
+          if ((x.made || []).length) await loadRuns().catch(() => {});
+          if (logs !== Ses.logs) return;
+          l.end.replaceChildren(d.status === "cancelled" ? el("div.minor", { text: "Stopped." }) : el("div.said", {}, richText(x.reply || text)), ...(x.made || []).map(madeCard));
+        } else
         l.end.replaceChildren(...[!d.streams.length && el("div.minor", { text: d.status === "cancelled" ? "Stopped before any output." : "No output was recorded for this task. Only its result is available." }),
           text && text.trim() !== d.answer && el("div.said", {}, richText(text)),
           files.length && el("div.minor", {}, "Delivered: " + files.map(([n]) => n).join(", ") + " · ", el("button.link", { text: "open files", onclick: () => openWork(l.id) }))].filter(Boolean));
         refreshWork();
-      } else if (!d.streams.length || d.status !== "active") l.end.replaceChildren(el("div.minor.muted", { text: "Waiting for a worker…" }));
+      } else if (l !== logs[0] && running(before(workItem(l.id) || {}))) l.end.replaceChildren(el("div.queued-msg", {}, "Queued · ", el("button.link", { text: "Remove", onclick: () => unqueue(l.id) })));
+      else if (l.chat && d.status === "active") l.end.replaceChildren(el("div.minor.muted", {}, el("span.spin", { style: "display:inline-block" }), " Thinking…"));
+      else if (!d.streams.length || d.status !== "active") l.end.replaceChildren(el("div.minor.muted", { text: "Waiting for a worker…" }));
       else l.end.replaceChildren(el("span.spin", { style: "display:inline-block" }));
       if (stick) view.scrollTop = view.scrollHeight;
     }
@@ -2004,6 +2062,26 @@ async function pullSession() {
     $("ses-error").textContent = "";
   } catch (e) { if (logs === Ses.logs) $("ses-error").textContent = e.message; }
   if (logs === Ses.logs && logs.some((l) => !l.settled)) Ses.timer = setTimeout(pullSession, 1000);
+}
+async function unqueue(id) {
+  const chain = sessionChain(Ses.id), prev = chain[chain.findIndex((x) => x.id === id) - 1];
+  try {
+    await api(`/work/${id}/cancel`, {});
+    await refreshWork(true);
+    if (id === Ses.id) openSession(prev && prev.id); else { Ses.drawn = ""; drawSessions(); }
+  } catch (e) { $("ses-error").textContent = e.message; }
+}
+/* Something the orchestrator created or changed. */
+function madeCard(m) {
+  const run = m.kind === "run" && (S.runs || []).find((r) => r.id === m.id);
+  const label = el("span.muted", { text: m.did });
+  const start = run && !run.driving && ["new", "paused"].includes(run.status) && el("button.primary", { text: "Start", onclick: async () => {
+    start.disabled = true;
+    try { await api(`/runs/${m.id}/start`, { max_jobs: 40, max_minutes: 180 }); label.textContent = "started goal"; start.remove(); }
+    catch (e) { $("ses-error").textContent = e.message; start.disabled = false; }
+  } });
+  return el("div.made", {}, label, el("button.link", { text: m.id + " · " + m.title, title: m.title,
+    onclick: () => m.kind === "run" ? loadRuns(m.id) : m.kind === "frontier" ? openFrontier(m.id) : openSession(m.id) }), start);
 }
 $("ses-form").onsubmit = async (ev) => {
   ev.preventDefault();
@@ -2013,7 +2091,7 @@ $("ses-form").onsubmit = async (ev) => {
   try {
     const first = text.split("\n")[0], title = first.length > 200 ? first.slice(0, 199) + "…" : first;
     const x = await api("/work", { title, prompt: title === text ? undefined : text, type: "investigate", priority: "high", files: Ses.files,
-      model: $("ses-model").value || undefined, continues: Ses.id || undefined });
+      model: $("ses-model").value || undefined, continues: Ses.id || undefined, chat: Ses.id ? undefined : Ses.chat });
     $("ses-text").value = ""; delete Ses.drafts[Ses.id || ""];
     await refreshWork(true);
     openSession(x.id);
@@ -2021,9 +2099,11 @@ $("ses-form").onsubmit = async (ev) => {
 };
 $("ses-text").onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("ses-form").requestSubmit(); } };
 $("ses-new").onclick = () => openSession();
+$("ses-chat").onclick = () => openSession(null, true);
 $("ses-info").onclick = () => openWork(Ses.id);
 $("ses-stop").onclick = async () => {
-  try { await api(`/work/${Ses.id}/cancel`, {}); await refreshWork(true); pullSession(); } catch (e) { $("ses-error").textContent = e.message; }
+  const working = sessionChain(Ses.id).find(running);
+  try { if (working) await api(`/work/${working.id}/cancel`, {}); await refreshWork(true); pullSession(); } catch (e) { $("ses-error").textContent = e.message; }
 };
 $("ses-detail").onchange = () => document.querySelectorAll("#ses-body .log").forEach((b) => b.classList.toggle("brief", !$("ses-detail").checked));
 $("ses-model").onchange = () => drawSessions();
@@ -2163,7 +2243,7 @@ $("ses-pick").onchange = async () => {
     const [runs, work] = await Promise.all([api("/runs"), api("/work")]);
     const now = new Map();
     for (const r of runs) now.set(r.id, [outcome(r) || (r.driving ? "" : "Research stopped."), r.statement]);
-    for (const x of work.items) if (!x.run && !x.review) now.set(x.id, [x.status === "satisfied" ? "Task complete." : "", x.title]);
+    for (const x of work.items) if (!x.run && !x.review && !x.chat) now.set(x.id, [x.status === "satisfied" ? "Task complete." : "", x.title]);
     for (const f of work.frontiers || [])
       for (const e of f.leaders?.verified || []) now.set(f.id + "#" + e.seq, ["New verified result.", f.title]);
     if (!on) return;
