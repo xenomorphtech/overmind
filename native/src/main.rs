@@ -5,6 +5,7 @@ mod db;
 mod frontier;
 mod lean;
 mod profile;
+mod quota;
 mod record;
 mod review;
 mod roles;
@@ -86,6 +87,15 @@ enum Command {
         /// Keep printing until the request is finished
         #[arg(long)]
         follow: bool,
+    },
+    /// Show what is left of the Gemini, Codex and Claude subscriptions signed in here
+    Usage {
+        /// Keep reporting it to the service for the dashboard (operator)
+        #[arg(long)]
+        watch: bool,
+        /// Seconds between reports
+        #[arg(long, default_value_t = 300)]
+        every: u64,
     },
     /// Record standard input as live output of a request you claimed
     Record { id: String },
@@ -278,6 +288,10 @@ enum Action {
         id: String,
         #[arg(long)]
         provider: Option<String>,
+    },
+    #[command(skip)]
+    Quota {
+        report: V,
     },
     #[command(skip)]
     Record {
@@ -584,6 +598,9 @@ fn main() -> Result<()> {
                 "set OVERMIND_PROFILE to a profile name or JSON path (see overmind profile --help)",
             )?;
             let profile = profile::load(&selected)?;
+            if let Command::Usage { watch, every } = args {
+                return quota::run(&profile, watch, every);
+            }
             if let Command::Result { id, wait, out_dir } = args {
                 let mut out = await_result(&profile, &id, wait)?;
                 if out["status"] == "satisfied"

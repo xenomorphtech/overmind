@@ -193,6 +193,10 @@ overmind limits --provider codex --rpm 60 --inflight 4 --tpm 200000
 
 `--tpm 0` disables the token limit. Custom clients report usage with `overmind release R001 --input 1200 --output 300`.
 
+### Subscription usage
+
+`overmind usage` shows what is left of the Gemini, Codex and Claude subscriptions signed in on this computer, with reset times. It asks `agy`, `codex` and `claude`, and uses no model. With `--watch` and the operator profile it reports to the service every five minutes, and the dashboard's Overview shows it under **Subscription left**. Only percentages and reset times are sent. Run it as the account that is signed in to the clients. The [systemd template](overmind-usage.service) does so.
+
 ## Dashboard password and export
 
 `overmind passwd DIR` sets a dashboard password for a state directory. It reads the terminal or standard input. Add `--generate` to create one. Restart the server to apply it.

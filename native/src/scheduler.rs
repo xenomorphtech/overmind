@@ -133,7 +133,7 @@ pub fn overview(c: &Connection) -> Result<V> {
         }
     }
     Ok(
-        json!({"capacity":policy["compute"],"frontiers":rows(c,Some("frontier"))?,"items":items,"streams":streams,"workers":workers,"providers":providers,"automatic":false}),
+        json!({"capacity":policy["compute"],"frontiers":rows(c,Some("frontier"))?,"items":items,"streams":streams,"workers":workers,"providers":providers,"quota":quota::overview(c)?,"automatic":false}),
     )
 }
 /// Collects what a follow-up needs from the request it continues.

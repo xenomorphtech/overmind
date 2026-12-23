@@ -1,0 +1,20 @@
+[Unit]
+Description=Overmind subscription usage reports
+After=network-online.target overmind.service
+Wants=network-online.target
+
+[Service]
+User=codex
+WorkingDirectory=@DIRECTORY@
+Environment=PATH=/home/codex/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=OVERMIND_PROFILE=@DIRECTORY@/state/operator.json
+ExecStart=@DIRECTORY@/overmind usage --watch
+Restart=on-failure
+RestartSec=30
+Nice=10
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

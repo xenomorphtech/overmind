@@ -384,6 +384,7 @@ pub fn execute(c: &Connection, actor: &str, peers: &[String], a: Action) -> Resu
         Ack { id } => Ok(
             json!({"acknowledged":c.execute("DELETE FROM inbox WHERE actor=? AND event=?",(actor,id))?==1,"id":id}),
         ),
+        Quota { report } => quota::store(c, actor, &report),
         Experiment { command } => experiment(c, actor, command),
         Frontier { command } => frontier::execute(c, actor, &policy, command),
         Read { digest } => Ok(
