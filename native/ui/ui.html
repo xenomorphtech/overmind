@@ -426,6 +426,7 @@ body.signed-out > :not(#signin) { display: none !important; }
   <select id="runs" aria-label="Open a run"></select>
   <span class="spacer"></span>
   <button id="b-catalog" class="quiet">Catalogs</button>
+  <button id="b-voice" class="quiet" aria-pressed="false" title="Say when research finishes">Voice off</button>
   <button id="b-settings" class="quiet">Settings</button>
   <button id="b-new">New run</button>
   <button class="primary" id="b-add-work">Add work</button>
@@ -2098,6 +2099,83 @@ $("ses-pick").onchange = async () => {
     $("cat-q").value=query.get("catalog");
     $("b-catalog").click();
   }
+}
+
+/* ---------- spoken announcements, with the browser's own voices ---------- */
+{
+  const button = $("b-voice"), every = 5000;
+  let on = false, release = null, timer = 0, held = [], audio = null;
+  let seen = null;  // what was already finished, so that only changes are announced
+  const chime = () => {
+    audio ||= new AudioContext();
+    audio.resume();
+    [660, 880].forEach((hz, i) => {
+      const tone = audio.createOscillator(), level = audio.createGain(), at = audio.currentTime + i * .18;
+      tone.frequency.value = hz;
+      level.gain.setValueAtTime(.12, at);
+      level.gain.exponentialRampToValueAtTime(.001, at + .35);
+      tone.connect(level).connect(audio.destination);
+      tone.start(at); tone.stop(at + .4);
+    });
+  };
+  const voice = () => {
+    const all = window.speechSynthesis ? speechSynthesis.getVoices().filter((v) => /^en/i.test(v.lang)) : [];
+    return all.find((v) => v.localService && v.default) || all.find((v) => v.localService) || all[0];
+  };
+  // Some voices are online services. They only get the fixed phrase, never a title.
+  const say = (phrase, title) => {
+    const v = voice();
+    if (!v) return chime();
+    const u = new SpeechSynthesisUtterance(phrase + (title && v.localService ? " " + short(title.replace(/\s+/g, " "), 90) : ""));
+    u.voice = v; u.lang = v.lang;
+    // Browsers stay silent until the page is clicked once after loading.
+    u.onerror = (e) => { if (e.error === "not-allowed") { held = [[phrase, title], ...held].slice(0, 3); label(); } };
+    speechSynthesis.speak(u);
+  };
+  const label = () => {
+    button.textContent = !on ? "Voice off" : held.length ? "Voice on · click to hear" : "Voice on";
+    button.setAttribute("aria-pressed", String(on));
+  };
+  const outcome = (r) => r.status === "proved" ? "Research complete." : r.status === "refuted" ? "Research complete. The claim is false."
+    : r.status === "failed" ? "Research failed." : "";
+  async function check() {
+    const [runs, work] = await Promise.all([api("/runs"), api("/work")]);
+    const now = new Map();
+    for (const r of runs) now.set(r.id, [outcome(r) || (r.driving ? "" : "Research stopped."), r.statement]);
+    for (const x of work.items) if (!x.run && !x.review) now.set(x.id, [x.status === "satisfied" ? "Task complete." : "", x.title]);
+    for (const f of work.frontiers || [])
+      for (const e of f.leaders?.verified || []) now.set(f.id + "#" + e.seq, ["New verified result.", f.title]);
+    if (!on) return;
+    if (seen) for (const [id, [phrase, title]] of now) {
+      const before = seen.get(id);
+      // A run that is new but not started yet has not stopped.
+      if (phrase && phrase !== before?.[0] && (before || phrase !== "Research stopped.")) say(phrase, title);
+    }
+    seen = now;
+  }
+  const loop = async () => {
+    try { await check(); } catch { /* the page itself reports connection problems */ }
+    if (on && release) timer = setTimeout(loop, every);
+  };
+  function set(next) {
+    on = next; seen = null; held = [];
+    clearTimeout(timer);
+    release?.(); release = null;
+    try { localStorage.setItem("overmind-voice", on ? "on" : "off"); } catch { /* private mode */ }
+    label();
+    if (!on) { window.speechSynthesis?.cancel(); return; }
+    // With several tabs open, only one speaks.
+    const speak = () => on && new Promise((done) => { release = done; loop(); });
+    if (navigator.locks) navigator.locks.request("overmind-voice", speak); else speak();
+  }
+  button.onclick = () => {
+    if (on && held.length) { const missed = held.reverse(); held = []; label(); missed.forEach((m) => say(...m)); return; }
+    set(!on);
+    if (on) say("Voice on.");
+  };
+  window.speechSynthesis?.getVoices();  // starts loading them
+  let saved = ""; try { saved = localStorage.getItem("overmind-voice"); } catch { /* private mode */ }
+  if (saved === "on") set(true);
 }
 
 if (location.hash === "#new") { history.replaceState(null, "", location.pathname); setTimeout(() => $("b-new").click(), 300); }  // link straight to the new-run form

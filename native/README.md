@@ -111,6 +111,8 @@ overmind work cancel R002
 
 Workers must be running for anything to happen. The page says when none is connected.
 
+**Voice** in the header says "Research complete", "Research failed", "Task complete" or "New verified result" when that happens. It uses the browser's own voices, is off by default, and is remembered per browser. The dashboard must stay open in a tab. Voices that run on the computer also read the title. Online voices get only the fixed phrase. Without an English voice, a chime plays.
+
 The bundled workers send what they produce about once a second: instructions, input, reasoning summaries, answers, tool calls, tool results, errors and token counts. This applies to every task, including those of runs; open a task in a run to see its output. Every attempt keeps its own stream, including failed, interrupted and stopped ones. Streams are stored in the service's database and are never deleted, so watch its size on small disks. Only the operator, the request's creator and the agents that worked on it can read them, so referees judge results without seeing the author's reasoning.
 
 `agy` prints its answer without its internal steps, so only that text is recorded for it. Other programs can record their output for a request they have claimed: `my-tool | overmind record R001`.
