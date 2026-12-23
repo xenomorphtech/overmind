@@ -1480,7 +1480,7 @@ $("b-settings").onclick = async () => {
   $("model-list").replaceChildren(...policies.map(p=>p.row));
   $("compute-limit").value = limits.compute;
   const rows = routes.map(r => {
-    const name = ({openai:"OpenAI",anthropic:"Anthropic",glm:"GLM",gemini:"Gemini",codex:"Codex"})[r.provider] || r.provider;
+    const name = ({openai:"OpenAI",anthropic:"Anthropic",claude:"Claude",glm:"GLM",gemini:"Gemini",codex:"Codex"})[r.provider] || r.provider;
     const row = el("div.provider",{},el("strong",{text:name}));
     const inputs = {};
     const fields = [["rpm","Requests/min",1,1000000],["inflight","In flight",1,1024],["tpm","Tokens/min",0,1e10]];

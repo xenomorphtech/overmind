@@ -91,15 +91,57 @@ finished() { op show R004 | jq -e '.status=="satisfied"'; }
 until_ok finished
 kill "$worker"; wait "$worker" || true; worker=
 
+# The claude client gets the task on stdin and no tools. Its event stream is recorded.
+mkdir fake
+cat >fake/claude <<'SH'
+#!/bin/bash
+printf '%s\n' "$@" >"$OUT/claude-args"
+cat >"$OUT/claude-in"
+cp "${@: -1}" "$OUT/claude-system"
+[[ -z ${OVERMIND_PROFILE:-} ]] || exit 9
+if grep -q FAIL "$OUT/claude-in"; then
+  echo '{"type":"result","subtype":"success","is_error":true,"result":"Not logged in"}'; exit 1
+fi
+delta() { printf '{"type":"stream_event","event":{"type":"content_block_delta","index":%s,"delta":%s}}\n' "$1" "$2"; }
+echo '{"type":"system","subtype":"init","tools":[]}'
+delta 0 '{"type":"thinking_delta","thinking":"let me see"}'
+delta 0 '{"type":"signature_delta","signature":"x"}'
+delta 1 '{"type":"text_delta","text":"forty "}'
+if grep -q HANG "$OUT/claude-in"; then exec sleep 60; fi
+delta 1 '{"type":"text_delta","text":"two"}'
+echo '{"type":"result","subtype":"success","is_error":false,"result":"forty two","usage":{"input_tokens":2,"cache_creation_input_tokens":5,"cache_read_input_tokens":3,"output_tokens":4}}'
+SH
+chmod +x fake/claude
+claude() { env -u OVERMIND_MODEL_URL OUT="$dir" PATH="$dir/fake:$PATH" OVERMIND_PROFILE=data/bob.json "$bin" worker --provider claude --model m2 --once; }
+op work new 'What is six times seven?' --model m2 >/dev/null
+claude >/dev/null
+op show R005 | jq -e '.result=="forty two"' >/dev/null
+api /work/R005/log | jq -e '[.events[]|select(.kind=="thinking" or .kind=="text" or .kind=="usage").text]==["let me see","forty two","{\"input\":10,\"output\":4}"]' >/dev/null
+jq -e '.title=="What is six times seven?"' claude-in >/dev/null
+grep -q 'Solve the stated task' claude-system
+grep -A1 -x -- --tools claude-args | tail -1 | grep -qx ''
+op work new FAIL --model m2 >/dev/null
+deny claude
+op log R006 | grep -q 'Not logged in'
+op work cancel R006 >/dev/null
+op work new HANG --model m2 >/dev/null
+claude >/dev/null 2>&1 & worker=$!
+hung() { op log R007 | grep -q forty; }
+until_ok hung
+op work cancel R007 >/dev/null
+gone() { ! kill -0 "$worker"; }
+until_ok gone
+worker=
+
 # Agents outside the built-in workers can record their output too. Records survive a restart.
 op work new 'By hand' >/dev/null
-deny as bob record R005 <notes.txt
-as bob work claim R005 >/dev/null
-printf 'one\ntwo\n' | as bob record R005
-printf 'three\n' | as bob record R005
+deny as bob record R008 <notes.txt
+as bob work claim R008 >/dev/null
+printf 'one\ntwo\n' | as bob record R008
+printf 'three\n' | as bob record R008
 kill "$server"; wait "$server" || true
 "$bin" serve data & server=$!
 until_ok op whoami
-[[ $(op log R005 | grep -c '^one$\|^two$\|^three$') == 3 ]]
+[[ $(op log R008 | grep -c '^one$\|^two$\|^three$') == 3 ]]
 [[ $(op log R002 | grep -c 'héllo') -ge 2 ]]
 echo 'Session checks passed'

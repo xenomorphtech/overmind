@@ -11,7 +11,7 @@ pub fn limits(c: &Connection) -> Result<V> {
         r.get::<_, i64>(0)
     })? == 0
     {
-        return Ok(json!({"compute":4,"providers":{"gemini":{"rpm":60,"inflight":4,"tpm":0}}}));
+        return Ok(json!({"compute":4,"providers":{"gemini":{"rpm":60,"inflight":4,"tpm":0},"claude":{"rpm":60,"inflight":2,"tpm":0}}}));
     }
     Ok(get(c, "limits")?["limits"].take())
 }

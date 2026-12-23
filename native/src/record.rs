@@ -144,7 +144,8 @@ struct Shared {
     sending: Mutex<()>,
     stopped: AtomicBool,
 }
-/// Sends a worker's output to the service about once a second, which also renews
+/// Sends a worker's output to the service about once a second, or an empty update
+/// every 5 seconds. This notices a stopped task and renews
 /// the lease. Recording problems never fail the task itself.
 #[derive(Clone)]
 pub struct Recorder {
@@ -172,7 +173,7 @@ impl Recorder {
             while gone.recv_timeout(Duration::from_secs(1)) == Err(mpsc::RecvTimeoutError::Timeout)
             {
                 idle += 1;
-                if !sender.buffer.lock().unwrap().events.is_empty() || idle >= 60 {
+                if !sender.buffer.lock().unwrap().events.is_empty() || idle >= 5 {
                     sender.send();
                     idle = 0;
                 }
