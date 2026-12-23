@@ -14,8 +14,24 @@ pub enum Run {
         #[arg(long, value_delimiter = ',', help = "Comma-separated visibility tags")]
         #[serde(default)]
         tags: Vec<String>,
+        /// empirical, exact, or poc to build code that must pass --check
         #[arg(long, default_value = "empirical")]
         requirement: String,
+        /// Test script (.py or .sh) that the finished proof of concept must pass
+        #[arg(long, value_name = "FILE")]
+        #[serde(skip)]
+        check: Vec<PathBuf>,
+        #[arg(skip)]
+        #[serde(default)]
+        checks: V,
+        /// Requirement that referees check in the code, may be repeated
+        #[arg(long = "constraint", value_name = "TEXT")]
+        #[serde(default)]
+        constraints: Vec<String>,
+        /// Seconds each experiment or check may run (default 60, up to 120)
+        #[arg(long)]
+        #[serde(default)]
+        exec_seconds: Option<i64>,
         #[arg(long, default_value = "")]
         context: String,
         #[arg(
@@ -107,6 +123,13 @@ pub enum Run {
     Report {
         id: String,
     },
+    /// Write the files of a completed proof of concept to a folder
+    Files {
+        id: String,
+        #[arg(long)]
+        #[serde(skip)]
+        out_dir: PathBuf,
+    },
     Hint {
         id: String,
         goal: String,
@@ -191,12 +214,24 @@ fn create(c: &Connection, actor: &str, b: &V) -> Result<V> {
     if b["no_critic"] == true {
         b["critic"] = json!(false)
     }
-    let g = tree::goal("g1".into(), &b, 0)?;
-    let requirement = b["requirement"].as_str().unwrap_or("empirical");
+    let requirement = b["requirement"].as_str().unwrap_or("empirical").to_owned();
+    let requirement = requirement.as_str();
     ensure!(
-        matches!(requirement, "empirical" | "exact"),
+        matches!(requirement, "empirical" | "exact" | "poc"),
         "invalid requirement"
     );
+    let poc = requirement == "poc";
+    b["kind"] = if poc { json!("development") } else { V::Null };
+    if poc {
+        b["plan_first"] = json!(true); // experiments come before the build
+    } else {
+        ensure!(
+            b["checks"].as_object().is_none_or(|m| m.is_empty()) && tree::list(&b["constraints"]).is_empty(),
+            "checks and constraints need the poc requirement"
+        );
+        b["checks"] = V::Null;
+    }
+    let g = tree::goal("g1".into(), &b, 0)?;
     if g["formal"].as_str().is_some_and(|s| !s.is_empty()) {
         ensure!(
             requirement == "exact",
@@ -206,7 +241,10 @@ fn create(c: &Connection, actor: &str, b: &V) -> Result<V> {
     let tags = access::labels(&serde_json::from_value::<Vec<String>>(
         b.get("tags").cloned().unwrap_or(json!([])),
     )?)?;
-    let r = json!({"tags":tags,"kind":"run","id":id,"owner":actor,"created":now(),"statement":g["statement"],"requirement":requirement,"evidence":b["evidence"],"parallelism":b["parallelism"].as_i64().unwrap_or(4).clamp(1, 1024),"root":"g1","goals":[g],"strategies":[],"status":"new","driving":false,"tokens":{"input":0,"output":0},"jobs":0,"fresh":b["fresh"] == true,"limits":tree::limits(&b)});
+    let mut r = json!({"tags":tags,"kind":"run","id":id,"owner":actor,"created":now(),"statement":g["statement"],"requirement":requirement,"evidence":b["evidence"],"parallelism":b["parallelism"].as_i64().unwrap_or(4).clamp(1, 1024),"root":"g1","goals":[g],"strategies":[],"status":"new","driving":false,"tokens":{"input":0,"output":0},"jobs":0,"fresh":b["fresh"] == true,"limits":tree::limits(&b)});
+    if poc {
+        r["constraints"] = b["constraints"].clone();
+    }
     save(c, &r, actor, "Created")?;
     Ok(json!({"run":id}))
 }
@@ -315,7 +353,7 @@ fn library_key(r: &V, g: &V) -> String {
     let text = |v: &V| tree::norm(v.as_str().unwrap_or_default());
     let mut given: Vec<_> = tree::list(&g["assumptions"]).iter().map(text).collect();
     given.sort();
-    let key = json!([
+    let mut key = json!([
         scope(r),
         text(&g["statement"]),
         text(&g["context"]),
@@ -324,6 +362,10 @@ fn library_key(r: &V, g: &V) -> String {
         r["requirement"],
         r["evidence"].as_str().unwrap_or_default()
     ]);
+    if !tree::kind(g).is_empty() {
+        let more = json!([g["kind"], g["checks"], r["constraints"]]);
+        key.as_array_mut().unwrap().push(more);
+    }
     format!("library:{:x}", Sha256::digest(key.to_string()))
 }
 fn entry(c: &Connection, id: &str) -> Result<Option<V>> {
@@ -416,7 +458,7 @@ fn remember(c: &Connection, r: &V, g: &V, actor: &str, outcome: &str, text: &str
 fn publish(c: &Connection, r: &mut V) -> Result<()> {
     let rank = |t: &V| match t.as_str() {
         Some("formal") => 2,
-        Some("reviewed") => 1,
+        Some("reviewed" | "tested") => 1,
         _ => 0,
     };
     for i in 0..tree::list(&r["goals"]).len() {
@@ -470,6 +512,177 @@ struct Wanted {
     title: String,
     input: V,
 }
+/// Results a proof-of-concept task can build on: what the goal needs and the
+/// finished parts of its own plans.
+fn parts(r: &V, g: &V) -> Vec<V> {
+    let mut ids: Vec<&V> = tree::list(&g["needs"]).iter().collect();
+    for s in tree::list(&r["strategies"]).iter().filter(|s| s["goal"] == g["id"]) {
+        ids.extend(tree::list(&s["subgoals"]).iter().filter(|c| !ids.contains(c)).collect::<Vec<_>>());
+    }
+    ids.iter()
+        .map(|id| tree::find(r, "goals", id.as_str().unwrap_or_default()))
+        .filter(|c| matches!(c["status"].as_str(), Some("proved" | "refuted")))
+        .map(|c| {
+            let ok = c["status"] == "proved";
+            let done = if ok { &c["proof"] } else { &c["refutation"] };
+            let mut v = json!({"kind":c["kind"],"statement":c["statement"],
+                "outcome":if ok { "success" } else { "failed" },"finding":done["finding"]});
+            if done["via"] == "strategy" {
+                v["finding"] = json!(tree::writeup(r, c["id"].as_str().unwrap_or_default()));
+            } else if c["kind"] == "development" {
+                v["files"] = done["files"].clone();
+            } else {
+                v["output"] = done["run"]["output"].clone();
+            }
+            v
+        })
+        .collect()
+}
+/// What an assessor may decide. The measured outcome limits it, so that neither
+/// author nor assessor can turn a failure into a success.
+fn verdicts(r: &V, g: &V) -> Vec<&'static str> {
+    let mut out = match g["candidate"]["run"]["outcome"].as_str() {
+        Some("SUPPORTED") => vec!["success"],
+        Some("REFUTED") => vec!["fail"],
+        _ => vec![],
+    };
+    if g["depth"].as_i64().unwrap_or(0) < tree::limit(r, "max_depth") {
+        out.push("children")
+    }
+    out.push("redo");
+    out
+}
+/// Runs what a proof-of-concept submission contains, before it is recorded.
+/// Returns the observations that complete() needs, or None if there is nothing
+/// to run. Called without the database lock.
+pub fn observe(t: &V, result: &str) -> Result<Option<V>> {
+    let invalid = |e: anyhow::Error| {
+        let text = e.to_string();
+        if text.starts_with(roles::INVALID) || text.starts_with("sandbox unavailable") {
+            e
+        } else {
+            anyhow::anyhow!("{}{text}", roles::INVALID)
+        }
+    };
+    let input = &t["input"];
+    if input["requirement"] != "poc" || roles::verdict(result, &["STUCK"]).is_some() {
+        return Ok(None);
+    }
+    let seconds = input["seconds"].as_i64().unwrap_or(60);
+    match t["task"].as_str() {
+        Some("experiment") => {
+            let v = roles::submission(result).map_err(invalid)?;
+            ensure!(v["files"]["main.py"].is_string(), "{}main.py is missing", roles::INVALID);
+            Ok(Some(sandbox::experiment(&v["files"], seconds)?))
+        }
+        Some("build") => {
+            let v = roles::submission(result).map_err(invalid)?;
+            Ok(Some(sandbox::accept(&v["files"], &input["checks"], seconds)?))
+        }
+        Some("plan") => {
+            let v = roles::plan(result, 0).map_err(invalid)?;
+            let root = t["goal"] == "g1";
+            ensure!(
+                !root || v["decision"] == "decompose" || input["planned"] == true,
+                "{}split the goal into experiments and development first",
+                roles::INVALID
+            );
+            roles::poc_strategies(tree::list(&v["strategies"]), "development", root).map_err(invalid)?;
+            Ok(None)
+        }
+        Some("critique") => {
+            let v = roles::critique(result, &["retry", "reformulate", "drop"]).map_err(invalid)?;
+            if v["decision"] == "reformulate" {
+                let within = input["within"].as_str().unwrap_or("development");
+                roles::poc_strategies(std::slice::from_ref(&v["strategy"]), within, false).map_err(invalid)?;
+            }
+            Ok(None)
+        }
+        _ => Ok(None),
+    }
+}
+/// Checks the tests of a new run before it is created.
+pub fn vet_new(b: &V) -> Result<()> {
+    if b["requirement"] != "poc" {
+        return Ok(());
+    }
+    ensure!(
+        b["checks"].as_object().is_some_and(|m| !m.is_empty()),
+        "a poc run needs at least one --check script that decides when it is done"
+    );
+    sandbox::vet(&b["checks"], "check")
+}
+/// Code and what the service saw when it ran, for people and referees.
+fn render(v: &V, observed: &V) -> String {
+    let mut out = v["notes"].as_str().unwrap_or_default().trim().to_owned();
+    for (name, body) in v["files"].as_object().into_iter().flatten() {
+        let body = body.as_str().unwrap_or_default().trim_end();
+        let fence = if body.contains("```") { "~~~~" } else { "```" };
+        out += &format!("\n\n{name}:\n{fence}\n{body}\n{fence}");
+    }
+    let runs = tree::list(&observed["checks"]);
+    if runs.is_empty() {
+        out += &format!("\n\nObserved by the service:\n```\n{}\n```", sandbox::describe("main.py", observed));
+    }
+    for r in runs {
+        let name = r["name"].as_str().unwrap_or_default();
+        out += &format!("\n\nCheck run by the service:\n```\n{}\n```", sandbox::describe(name, r));
+    }
+    out
+}
+/// Applies an assessor's decision about an experiment that has run.
+fn apply_assessment(c: &Connection, r: &mut V, t: &V, i: usize) -> Result<Vec<String>> {
+    let actor = t["owner"].as_str().unwrap();
+    let text = t["result"].as_str().unwrap_or_default();
+    let g = &r["goals"][i];
+    let id = g["id"].as_str().unwrap().to_owned();
+    ensure!(
+        t["slot"] == format!("assess:{}", g["candidate"]["attempt"].as_str().unwrap_or_default()),
+        "a newer experiment replaced this one"
+    );
+    ensure!(g["candidate"]["author"] != actor, "different reviewer required");
+    let v = if let Some((_, why)) = roles::verdict(text, &["STUCK"]) {
+        json!({"decision":"redo","analysis":why})
+    } else {
+        roles::assessment(text, &verdicts(r, g)).map_err(|e| anyhow::anyhow!("{}{e}", roles::INVALID))?
+    };
+    let decision = v["decision"].as_str().unwrap_or_default();
+    let analysis = v["analysis"].as_str().unwrap_or_default().trim().to_owned();
+    if decision == "children" {
+        let title: String = r["goals"][i]["statement"].as_str().unwrap_or_default().chars().take(100).collect();
+        let spec = json!({"title":format!("Child experiments: {title}"),"glue":v["glue"],"subgoals":v["experiments"]});
+        tree::add_strategy(r, &id, &spec, actor).map_err(|e| anyhow::anyhow!("{}{e}", roles::INVALID))?;
+    }
+    let g = &mut r["goals"][i];
+    let mut done = g["candidate"].take();
+    let by = done["author"].as_str().unwrap_or_default().to_owned();
+    tree::push(g, "trials", json!({"attempt":done["attempt"],"by":by,"assessor":actor,
+        "outcome":done["run"]["outcome"],"decision":decision,"analysis":analysis}));
+    done["finding"] = json!(analysis);
+    done["referees"] = json!([actor]);
+    let body = done["text"].as_str().unwrap_or_default().to_owned();
+    match decision {
+        "success" | "fail" => {
+            let ok = decision == "success";
+            g["status"] = json!(if ok { "proved" } else { "refuted" });
+            g["trust"] = json!("tested");
+            g[if ok { "proof" } else { "refutation" }] = done;
+            if !ok {
+                remember(c, r, &r["goals"][i], &by, "refuted", &analysis)?;
+                let failure = format!("The experiment ran and its hypothesis failed: {analysis}\n\n{body}");
+                tree::request_critique(r, "goals", i, &by, &failure);
+            }
+        }
+        _ => {
+            bump(g, "direct_attempts");
+            g["last_proof"] = json!(body);
+            g["repairable"] = json!(decision == "redo");
+            let kind = if decision == "redo" { "review" } else { "finding" };
+            note(g, kind, actor, &analysis);
+        }
+    }
+    Ok(vec![format!("{id} assessed: {decision}")])
+}
 fn wanted(r: &V) -> Vec<Wanted> {
     let numbers = tree::numbers(r);
     let mut out = vec![];
@@ -485,6 +698,29 @@ fn wanted(r: &V) -> Vec<Wanted> {
             "formal":if lean { g["formal"].clone() } else { V::Null },"assumptions":g["assumptions"],
             "evidence":r["evidence"],"instructions":roles::instructions(kind, requirement, lean),
         });
+        let poc = requirement == "poc";
+        if poc {
+            input["constraints"] = r["constraints"].clone();
+            input["checks"] = g["checks"].clone();
+            input["seconds"] = json!(tree::limit(r, "exec_seconds"));
+            input["parts"] = json!(parts(r, g));
+            for key in ["formal", "assumptions"] {
+                input.as_object_mut().unwrap().remove(key); // parts say what is known
+            }
+        }
+        let describe = |c: &V| {
+            let mut v = json!({"statement":c["statement"],"assumptions":c["assumptions"]});
+            if poc {
+                v = json!({"kind":c["kind"],"statement":c["statement"]});
+                v["uses"] = tree::list(&c["needs"]).iter().map(|n| {
+                    tree::find(r, "goals", n.as_str().unwrap_or_default())["statement"].clone()
+                }).collect();
+                if c["checks"].is_object() {
+                    v["check"] = c["checks"]["check.py"].clone();
+                }
+            }
+            v
+        };
         if !lean && tree::formal(g).is_some() {
             input["lean_statement"] = g["formal"].clone();
         }
@@ -531,11 +767,16 @@ fn wanted(r: &V) -> Vec<Wanted> {
                 input["allowed"] = json!(tree::remedies(r, failed, parent));
                 if parent.is_object() {
                     let owner = tree::find(r, "goals", parent["goal"].as_str().unwrap_or_default());
+                    if poc {
+                        input["within"] = owner["kind"].clone();
+                    }
                     input["strategy"] = json!({"goal":owner["statement"],"title":parent["title"],"glue":parent["glue"],
                         "subgoals":tree::list(&parent["subgoals"]).iter().map(|c| {
                             let c = tree::find(r, "goals", c.as_str().unwrap_or_default());
-                            json!({"statement":c["statement"],"assumptions":c["assumptions"],"status":c["status"],
-                                "failing":c["id"] == failed["id"]})
+                            let mut v = describe(c);
+                            v["status"] = c["status"].clone();
+                            v["failing"] = json!(c["id"] == failed["id"]);
+                            v
                         }).collect::<Vec<_>>()});
                 }
                 // Another agent judges the failure, except that a Lean goal can be
@@ -553,6 +794,14 @@ fn wanted(r: &V) -> Vec<Wanted> {
                     add(slot, Some(&panel), exclude, &next.goal, statement, input.clone());
                 }
             }
+            "assess" => {
+                let candidate = &g["candidate"];
+                input["candidate"] = json!({"text":candidate["text"]});
+                input["measured"] = candidate["run"]["outcome"].clone();
+                input["allowed"] = json!(verdicts(r, g));
+                let slot = format!("assess:{}", candidate["attempt"].as_str().unwrap_or_default());
+                add(slot, None, vec![candidate["author"].clone()], &next.goal, &format!("Assess: {statement}"), input);
+            }
             "glue" => {
                 let id = next.strategy.as_deref().unwrap_or_default();
                 let s = tree::find(r, "strategies", id);
@@ -561,7 +810,9 @@ fn wanted(r: &V) -> Vec<Wanted> {
                     .iter()
                     .map(|c| {
                         let c = tree::find(r, "goals", c.as_str().unwrap_or_default());
-                        json!({"statement":c["statement"],"context":c["context"],"assumptions":c["assumptions"]})
+                        let mut v = describe(c);
+                        v["context"] = c["context"].clone();
+                        v
                     })
                     .collect();
                 let title = format!("Check strategy: {}", s["title"].as_str().unwrap_or_default());
@@ -573,7 +824,10 @@ fn wanted(r: &V) -> Vec<Wanted> {
             "plan" => {
                 input["notes"] = notes(&["hint", "finding", "review", "insight", "library", "critique", "failed_strategy"]);
                 input["allowed"] = json!({"strategies":tree::limit(r, "max_strategies"),
-                    "explorations":if tree::can_explore(r, g) { tree::limit(r, "max_explorations") } else { 0 }});
+                    "explorations":if !poc && tree::can_explore(r, g) { tree::limit(r, "max_explorations") } else { 0 }});
+                if poc {
+                    input["planned"] = json!(!tree::list(&g["strategies"]).is_empty());
+                }
                 let round = format!("plan:{}:{}:{}", next.goal, g["expansions"], g["explore_rounds"]);
                 let done = tree::list(&g["proposals"]);
                 for n in 0..tree::limit(r, "planners") {
@@ -608,8 +862,12 @@ fn wanted(r: &V) -> Vec<Wanted> {
                         }
                     }
                 }
-                input["lemmas"] = json!(lemmas);
-                add(format!("prove:{}:{}", next.goal, g["direct_attempts"]), None, vec![], &next.goal, statement, input);
+                if !poc {
+                    input["lemmas"] = json!(lemmas);
+                }
+                // Assembling starts a new count of attempts after each finished plan.
+                let slot = format!("{kind}:{}:{}:{}", next.goal, g["direct_attempts"], g["expansions"]);
+                add(slot, None, vec![], &next.goal, statement, input);
             }
         }
     }
@@ -698,7 +956,7 @@ fn reconcile(c: &Connection, r: &mut V) -> Result<()> {
                 // attempts at it start.
                 want.retain(|w| {
                     w.goal != t["goal"].as_str().unwrap_or_default()
-                        || !matches!(w.kind, "prove" | "plan")
+                        || !matches!(w.kind, "prove" | "experiment" | "build" | "plan")
                 });
             }
         }
@@ -706,7 +964,7 @@ fn reconcile(c: &Connection, r: &mut V) -> Result<()> {
     }
     for w in want {
         let g = tree::find(r, "goals", &w.goal);
-        let priority = if matches!(w.kind, "verify" | "glue" | "critique") || g["depth"] != 0 {
+        let priority = if matches!(w.kind, "verify" | "assess" | "glue" | "critique") || g["depth"] != 0 {
             "high"
         } else {
             "normal"
@@ -965,7 +1223,45 @@ pub fn complete(c: &Connection, t: &V) -> Result<()> {
     let required = tree::limit(&r, "verifiers");
     let empirical = r["requirement"] == "empirical";
     let mut messages = vec![format!("{} completed", t["id"].as_str().unwrap())];
+    let poc = r["requirement"] == "poc";
     match task {
+        Some("assess") => {
+            ensure!(r["goals"][i]["candidate"].is_object(), "nothing to assess");
+            messages.extend(apply_assessment(c, &mut r, t, i)?)
+        }
+        Some("experiment" | "build") if roles::verdict(text, &["STUCK"]).is_none() => {
+            // What the service saw when it ran this very submission, used once.
+            let seen: Option<String> = c
+                .query_row(
+                    "DELETE FROM certificates WHERE request=? AND result=? RETURNING proposition",
+                    (t["id"].as_str(), t["result"].as_str()),
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let observed: V = serde_json::from_str(&seen.context("the service has not run this submission")?)?;
+            let v = roles::submission(text)?;
+            let body = render(&v, &observed);
+            let g = &mut r["goals"][i];
+            let id = g["id"].as_str().unwrap().to_owned();
+            let done = json!({"kind":"proof","author":actor,"text":body,"files":v["files"],"run":observed,
+                "attempt":t["id"],"referees":[],"reviews":[]});
+            if g["candidate"].is_object() {
+                note(g, "insight", actor, &body); // another result is already under review
+            } else if task == Some("experiment") {
+                messages.push(format!("{id} experiment ran: {}", done["run"]["outcome"].as_str().unwrap_or_default()));
+                g["candidate"] = done;
+            } else if i == 0 {
+                messages.push(format!("{id} passed the goal's checks"));
+                g["candidate"] = done;
+            } else {
+                // The check was reviewed with the plan, and it passed.
+                messages.push(format!("{id} passed its check"));
+                g["proof"] = done;
+                g["proof"]["referees"] = json!(["its check"]);
+                g["trust"] = json!("tested");
+                g["status"] = json!("proved");
+            }
+        }
         Some("critique") => messages.extend(apply_critique(&mut r, t, i, node.as_deref())?),
         Some("verify") => {
             let g = &mut r["goals"][i];
@@ -977,7 +1273,7 @@ pub fn complete(c: &Connection, t: &V) -> Result<()> {
                 note(g, "review", actor, &issues(&candidate));
                 if accepted {
                     g["status"] = json!(if refutation { "refuted" } else { "proved" });
-                    g["trust"] = json!("reviewed");
+                    g["trust"] = json!(if poc { "tested" } else { "reviewed" });
                     g[if refutation { "refutation" } else { "proof" }] = candidate.clone();
                 } else {
                     bump(g, "direct_attempts");
@@ -1016,7 +1312,7 @@ pub fn complete(c: &Connection, t: &V) -> Result<()> {
             }
         }
         Some("plan") => {
-            let left = if tree::can_explore(&r, &r["goals"][i]) {
+            let left = if !poc && tree::can_explore(&r, &r["goals"][i]) {
                 tree::limit(&r, "max_explorations")
             } else {
                 0
@@ -1225,6 +1521,12 @@ pub fn execute(c: &Connection, actor: &str, a: Run) -> Result<V> {
         }
         Run::New { .. } => create(c, actor, &serde_json::to_value(a)?),
         Run::Show { id } => load(c, &id),
+        Run::Files { id, .. } => {
+            let r = load(c, &id)?;
+            let files = &r["goals"][0]["proof"]["files"];
+            ensure!(files.is_object(), "this run has no completed proof of concept");
+            Ok(files.clone())
+        }
         Run::Report { id } => Ok(json!({"markdown":tree::report(&load(c, &id)?)})),
         Run::Review { id } => review(c, actor, &id),
         _ => {

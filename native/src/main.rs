@@ -8,6 +8,7 @@ mod profile;
 mod record;
 mod roles;
 mod runs;
+mod sandbox;
 mod scheduler;
 mod service;
 mod tree;
@@ -274,7 +275,6 @@ enum Action {
         #[arg(long)]
         provider: Option<String>,
     },
-    /// Release the slot, optionally reporting the tokens used
     #[command(skip)]
     Record {
         id: String,
@@ -286,6 +286,7 @@ enum Action {
         #[serde(default)]
         after: i64,
     },
+    /// Release the slot, optionally reporting the tokens used
     Release {
         id: String,
         #[arg(long, default_value_t = 0)]
@@ -495,9 +496,18 @@ impl std::error::Error for Rejected {}
 
 fn call(profile: &V, action: &Action) -> Result<V> {
     let url = profile::endpoint(profile)?;
+    // The service may run a program or proof before it answers these.
+    let runs_code = matches!(
+        action,
+        Action::Work {
+            command: Work::Finish { .. }
+        } | Action::Run {
+            command: runs::Run::New { .. }
+        }
+    );
     let agent = ureq::AgentBuilder::new()
         .redirects(0)
-        .timeout(Duration::from_secs(70))
+        .timeout(Duration::from_secs(if runs_code { 900 } else { 70 }))
         .build();
     let req = agent
         .post(&format!("{url}/api/agent"))
@@ -598,6 +608,27 @@ fn main() -> Result<()> {
                 Command::Record { id } => return record::pipe(&profile, id),
                 _ => {}
             }
+            if let Command::Client(Action::Run {
+                command: runs::Run::Files { id, out_dir },
+            }) = &args
+            {
+                let action = Action::Run {
+                    command: runs::Run::Files {
+                        id: id.clone(),
+                        out_dir: PathBuf::new(),
+                    },
+                };
+                let files = call(&profile, &action)?;
+                sandbox::files(&files)?;
+                fs::create_dir_all(out_dir)?;
+                for (name, body) in files.as_object().into_iter().flatten() {
+                    let path = out_dir.join(name);
+                    fs::create_dir_all(path.parent().context("invalid file name")?)?;
+                    fs::write(&path, body.as_str().unwrap_or_default())?;
+                    println!("{}", path.display());
+                }
+                return Ok(());
+            }
             if let Command::Export { dir } = &args {
                 return export(&profile, dir);
             }
@@ -634,9 +665,14 @@ fn main() -> Result<()> {
                             runs::Run::New {
                                 evidence_file,
                                 evidence,
+                                check,
+                                checks,
                                 ..
                             },
                     } => {
+                        if !check.is_empty() {
+                            *checks = read_files(check)?;
+                        }
                         if let Some(path) = evidence_file.take() {
                             *evidence = Some(fs::read_to_string(&path)?);
                         }

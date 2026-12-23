@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 const INF: i64 = 1_000_000_000;
 
 /// Per-run search limits as (name, default, minimum, maximum).
-const LIMITS: [(&str, i64, i64, i64); 9] = [
+const LIMITS: [(&str, i64, i64, i64); 10] = [
     ("max_depth", 3, 0, 10),
     ("max_direct_attempts", 3, 1, 100),
     ("max_expansions", 2, 0, 20),
@@ -19,6 +19,7 @@ const LIMITS: [(&str, i64, i64, i64); 9] = [
     ("planners", 1, 1, 8),
     ("verifiers", 1, 1, 8),
     ("max_reformulations", 3, 0, 100),
+    ("exec_seconds", 60, 1, 120),
 ];
 
 pub fn limits(b: &V) -> V {
@@ -48,6 +49,26 @@ pub fn norm(s: &str) -> String {
 }
 pub fn formal(g: &V) -> Option<&str> {
     g["formal"].as_str().filter(|s| !s.trim().is_empty())
+}
+/// Goals of a proof-of-concept run are experiments or developments. Others have
+/// no kind.
+pub fn kind(g: &V) -> &str {
+    g["kind"].as_str().unwrap_or_default()
+}
+/// The task that attempts a goal directly.
+fn attempt(g: &V) -> &'static str {
+    match kind(g) {
+        "experiment" => "experiment",
+        "development" => "build",
+        _ => "prove",
+    }
+}
+fn judgement(g: &V) -> &'static str {
+    if kind(g) == "experiment" { "assess" } else { "verify" }
+}
+/// Whether the results this goal builds on are in.
+fn ready(r: &V, g: &V) -> bool {
+    strings(&g["needs"]).all(|id| find(r, "goals", id)["status"] == "proved")
 }
 pub fn list(v: &V) -> &[V] {
     v.as_array().map_or(&[], Vec::as_slice)
@@ -211,7 +232,7 @@ pub fn goal(id: String, v: &V, depth: i64) -> Result<V> {
         "context":v["context"],"formal":v["formal"],"depth":depth,"notes":[],"assumptions":[],"strategies":[],
         "status":"open","direct_attempts":0,"expansions":0,"explore_rounds":0,"explorations":[],"proposals":[],
         "direct_ok":false,"repairable":false,"candidate":null,"last_proof":null,"models":v["models"],
-        "persistent":v["persistent"] == true
+        "persistent":v["persistent"] == true,"kind":v["kind"],"checks":v["checks"],"needs":[]
     }))
 }
 
@@ -230,6 +251,43 @@ fn ancestors(r: &V, id: &str) -> HashSet<String> {
     }
     seen
 }
+/// Parts with the same words but another kind or test are different goals.
+fn identity(g: &V) -> String {
+    let statement = g["statement"].as_str().unwrap_or_default();
+    if kind(g).is_empty() {
+        statement.to_owned()
+    } else {
+        json!([norm(statement), kind(g), g["checks"]]).to_string()
+    }
+}
+/// Fills in what a proof-of-concept part needs: its kind, its test, and every
+/// earlier experiment as something a development builds on.
+fn poc_parts(parent: &V, subgoals: &[V]) -> Result<Vec<V>> {
+    let mut out = subgoals.to_vec();
+    for n in 0..out.len() {
+        if kind(parent) == "experiment" {
+            out[n]["kind"] = json!("experiment");
+        }
+        let at = n + 1;
+        match kind(&out[n]) {
+            "experiment" => out[n]["checks"] = V::Null,
+            "development" => {
+                let check = out[n]["check"].as_str().unwrap_or_default();
+                ensure!(!check.trim().is_empty(), "development {at} needs a check");
+                out[n]["checks"] = json!({"check.py":check});
+                let mut uses = list(&out[n]["uses"]).to_vec();
+                for (i, earlier) in out[..n].iter().enumerate() {
+                    if kind(earlier) == "experiment" && !uses.contains(&json!(i + 1)) {
+                        uses.push(json!(i + 1))
+                    }
+                }
+                out[n]["uses"] = json!(uses);
+            }
+            _ => bail!("part {at} must have the kind experiment or development"),
+        }
+    }
+    Ok(out)
+}
 fn key(statement: &str, assumptions: &[String]) -> (String, Vec<String>) {
     let mut rest: Vec<_> = assumptions.iter().map(|s| norm(s)).collect();
     rest.sort();
@@ -245,7 +303,13 @@ pub fn add_strategy(r: &mut V, goal_id: &str, spec: &V, author: &str) -> Result<
     let text = |key: &str| spec[key].as_str().map(str::trim).filter(|s| !s.is_empty());
     let title = text("title").context("a strategy needs a title")?;
     let glue = text("glue").context("a strategy needs a glue argument")?;
-    let subgoals = list(&spec["subgoals"]);
+    let parts;
+    let subgoals = if kind(&parent).is_empty() {
+        list(&spec["subgoals"])
+    } else {
+        parts = poc_parts(&parent, list(&spec["subgoals"]))?;
+        &parts
+    };
     ensure!(
         (1..=16).contains(&subgoals.len()),
         "a strategy needs 1 to 16 subgoals"
@@ -253,8 +317,8 @@ pub fn add_strategy(r: &mut V, goal_id: &str, spec: &V, author: &str) -> Result<
     let above = ancestors(r, goal_id);
     let inherited: Vec<String> = strings(&parent["assumptions"]).map(str::to_owned).collect();
     let mut ids: Vec<String> = vec![];
+    let mut places: Vec<String> = vec![]; // goal of each part, by position
     for (n, sub) in subgoals.iter().enumerate() {
-        let statement = sub["statement"].as_str().context("statement required")?;
         let mut assumptions = inherited.clone();
         for used in list(&sub["uses"]) {
             let used = used.as_u64().unwrap_or(0) as usize;
@@ -266,12 +330,13 @@ pub fn add_strategy(r: &mut V, goal_id: &str, spec: &V, author: &str) -> Result<
             let used = subgoals[used - 1]["statement"].as_str().unwrap_or_default();
             assumptions.push(used.to_owned());
         }
-        let wanted = key(statement, &assumptions);
+        ensure!(sub["statement"].is_string(), "statement required");
+        let wanted = key(&identity(sub), &assumptions);
         let known = list(&next["goals"]).iter().find(|g| {
             let own: Vec<String> = strings(&g["assumptions"]).map(str::to_owned).collect();
             // The parent may carry a Lean statement of the same words.
             (formal(g).is_none() || above.contains(g["id"].as_str().unwrap_or_default()))
-                && key(g["statement"].as_str().unwrap_or_default(), &own) == wanted
+                && key(&identity(g), &own) == wanted
         });
         let id = if let Some(g) = known {
             let id = g["id"].as_str().unwrap().to_owned();
@@ -289,6 +354,14 @@ pub fn add_strategy(r: &mut V, goal_id: &str, spec: &V, author: &str) -> Result<
             child["formal"] = V::Null;
             child["models"] = parent["models"].clone();
             child["persistent"] = json!(parent["persistent"] == true);
+            let mut needs = list(&parent["needs"]).to_vec();
+            for used in list(&sub["uses"]) {
+                let used = json!(places[used.as_u64().unwrap_or(1) as usize - 1]);
+                if !kind(&parent).is_empty() && !needs.contains(&used) {
+                    needs.push(used)
+                }
+            }
+            child["needs"] = json!(needs);
             child["assumptions"] = json!(assumptions);
             child["context"] = json!(
                 [&parent["context"], &sub["context"]]
@@ -301,6 +374,7 @@ pub fn add_strategy(r: &mut V, goal_id: &str, spec: &V, author: &str) -> Result<
             push(&mut next, "goals", child);
             id
         };
+        places.push(id.clone());
         if !ids.contains(&id) {
             ids.push(id)
         }
@@ -403,6 +477,8 @@ pub fn can_expand(r: &V, g: &V) -> bool {
     // A Lean statement is settled by the kernel, unless the run also accepts
     // refereed strategies.
     (formal(g).is_none() || r["limits"]["reviewed_ok"] == true)
+        // An experiment is run first. Its assessor may then split it.
+        && kind(g) != "experiment"
         && count(g, "depth") < limit(r, "max_depth")
         && within(r, g, "expansions", "max_expansions")
         && !exploring(g)
@@ -428,7 +504,7 @@ fn expand_cost(r: &V, g: &V) -> i64 {
     if r["limits"]["plan_first"] == true
         && rounds == 0
         && g["direct_ok"] != true
-        && (count(g, "depth") == 0 || difficulty >= 4)
+        && (count(g, "depth") == 0 || (difficulty >= 4 && kind(g).is_empty()))
     {
         return (difficulty - 1).max(1);
     }
@@ -497,16 +573,29 @@ pub fn settle(r: &mut V) -> Vec<String> {
             let id = g["id"].as_str().unwrap_or_default().to_owned();
             let won = list(&r["strategies"])
                 .iter()
-                .find(|s| s["goal"] == g["id"] && s["status"] == "proved")
+                .find(|s| s["goal"] == g["id"] && s["status"] == "proved" && s["assembled"] != true)
                 .map(|s| s["id"].clone());
-            if let Some(won) = won {
+            if let Some(won) = won.as_ref().filter(|_| kind(g) == "development") {
+                // Finished parts are not yet a working whole. It has to be put
+                // together and pass its own checks.
+                let n = index(r, "strategies", won.as_str().unwrap_or_default()).unwrap();
+                r["strategies"][n]["assembled"] = json!(true);
+                let g = &mut r["goals"][i];
+                g["direct_ok"] = json!(true);
+                g["direct_attempts"] = json!(0);
+                log.push(format!("{id} has all parts and can be assembled"));
+                continue;
+            } else if let Some(won) = won {
                 let g = &mut r["goals"][i];
                 g["status"] = json!("proved");
-                g["trust"] = json!("reviewed");
+                g["trust"] = json!(if kind(g).is_empty() { "reviewed" } else { "tested" });
                 g["candidate"] = V::Null;
                 g["proof"] = json!({"via":"strategy","strategy":won});
                 log.push(format!("{id} settled by its strategy"));
-            } else if g["candidate"].is_null()
+                continue;
+            }
+            let g = &r["goals"][i];
+            if g["candidate"].is_null()
                 && !exploring(g)
                 && !critiquing(g)
                 && !can_direct(r, g)
@@ -617,11 +706,11 @@ pub fn select(r: &V, pn: &HashMap<String, i64>, k: usize) -> Vec<Next> {
             if critiquing(g) {
                 options.push((-1, 0, 1.0, "critique"))
             } else if g["candidate"].is_object() {
-                options.push((-1, 0, 1.0, "verify"))
+                options.push((-1, 0, 1.0, judgement(g)))
             } else if exploring(g) {
                 options.push((0, 0, 1.0, "explore"))
             } else {
-                let direct = can_direct(r, g).then(|| (direct_cost(g), 0, 1.0, "prove"));
+                let direct = can_direct(r, g).then(|| (direct_cost(g), 0, 1.0, attempt(g)));
                 let plan = can_expand(r, g).then(|| (expand_cost(r, g), 1, 1.0, "plan"));
                 // One task per goal at a time.
                 let mut own = direct.into_iter().chain(plan).min_by_key(|o| (o.0, o.1));
@@ -640,7 +729,16 @@ pub fn select(r: &V, pn: &HashMap<String, i64>, k: usize) -> Vec<Next> {
                 if order == 2 {
                     self.strategy(what)
                 } else {
-                    let kind = ["critique", "verify", "explore", "prove", "plan"]
+                    let kind = [
+                        "critique",
+                        "verify",
+                        "assess",
+                        "explore",
+                        "prove",
+                        "experiment",
+                        "build",
+                        "plan",
+                    ]
                         .into_iter()
                         .find(|k| *k == what)
                         .unwrap();
@@ -676,7 +774,9 @@ pub fn select(r: &V, pn: &HashMap<String, i64>, k: usize) -> Vec<Next> {
                 return;
             }
             // Hardest subgoal first, since one failure ends the strategy.
-            let mut subs: Vec<_> = strings(&s["subgoals"]).collect();
+            let mut subs: Vec<_> = strings(&s["subgoals"])
+                .filter(|c| ready(r, find(r, "goals", c)))
+                .collect();
             subs.sort_by_key(|c| {
                 let g = find(r, "goals", c);
                 if g["persistent"] == true {
@@ -764,7 +864,60 @@ pub fn writeup(r: &V, id: &str) -> String {
     out
 }
 
+fn poc_report(r: &V) -> String {
+    let g = find(r, "goals", "g1");
+    let text = |v: &V| v.as_str().unwrap_or_default().trim().to_owned();
+    let mut out = format!("# {}\n\n", text(&g["statement"]));
+    for c in strings(&r["constraints"]) {
+        out += &format!("- Constraint: {c}\n")
+    }
+    let proof = &g["proof"];
+    if g["status"] == "proved" {
+        let by: Vec<_> = strings(&proof["referees"]).collect();
+        out += &format!(
+            "\n**Completed.** Built by {}. The service ran the goal's checks against these files and they passed. Accepted by {}.\n\n## Proof of concept\n\n{}\n",
+            text(&proof["author"]), by.join(", "), text(&proof["text"])
+        );
+    } else {
+        out += &format!("\n**Not completed ({}).**\n", text(&r["status"]));
+        if g["last_proof"].is_string() {
+            out += &format!("\n## Last build\n\n{}\n", text(&g["last_proof"]))
+        }
+    }
+    for (title, what) in [("Experiments", "experiment"), ("Developed parts", "development")] {
+        out += &format!("\n## {title}\n");
+        for g in list(&r["goals"]).iter().filter(|g| kind(g) == what && g["id"] != "g1") {
+            let state = match (g["status"].as_str(), what) {
+                (Some("proved"), "experiment") => "succeeded",
+                (Some("refuted"), _) => "failed",
+                (Some("proved"), _) => "passed its check",
+                (Some("dead"), _) => "abandoned",
+                _ => "open",
+            };
+            out += &format!("\n### {}: {state}\n\n{}\n", text(&g["id"]), text(&g["statement"]));
+            for t in list(&g["trials"]) {
+                out += &format!(
+                    "\n- {} measured {} and {} decided {}: {}\n",
+                    text(&t["by"]), text(&t["outcome"]), text(&t["assessor"]), text(&t["decision"]), text(&t["analysis"])
+                )
+            }
+            let done = if g["proof"].is_object() { &g["proof"] } else { &g["refutation"] };
+            if done["via"] == "strategy" {
+                let s = find(r, "strategies", done["strategy"].as_str().unwrap_or_default());
+                let parts: Vec<_> = strings(&s["subgoals"]).collect();
+                out += &format!("\nSettled by its child experiments {}.\n", parts.join(", "))
+            } else if done["text"].is_string() {
+                out += &format!("\n{}\n", text(&done["text"]))
+            }
+        }
+    }
+    out
+}
+
 pub fn report(r: &V) -> String {
+    if r["requirement"] == "poc" {
+        return poc_report(r);
+    }
     let g = find(r, "goals", "g1");
     let text = |v: &V| v.as_str().unwrap_or_default().trim().to_owned();
     let mut out = format!("# {}\n\n", text(&g["statement"]));

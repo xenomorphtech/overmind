@@ -13,7 +13,117 @@ Requirement: empirical. Give the most complete reproducible result the evidence 
 dates, sources, inclusion rules and units. Separate verified matches, exclusions and unknowns. Quantify \
 missing data. Never claim completeness from a sample or invent data or citations. A plan is not a result.";
 
+const POC: &str = "\
+This run builds a working proof of concept. Experiments settle unknowns by running code. Developments produce \
+code that must pass a check. The service itself runs all code and decides by what it observes, so never claim \
+output you have not been shown. Code runs with Python 3 and its standard library, bash, and whatever \
+input.evidence describes, without network access, in a fresh folder, for at most input.seconds seconds and \
+768 MB of memory. input.constraints and input.checks come from the goal's owner. Never weaken or work around them.";
+
+const PARTS: &str = "\
+{\"kind\":\"experiment\",\"statement\":\"a hypothesis with a measurable threshold\",\"context\":\"\",\"difficulty\":3,\"uses\":[]},\
+{\"kind\":\"development\",\"statement\":\"what to build, with exact file and function names\",\"context\":\"\",\"difficulty\":3,\
+\"uses\":[1],\"check\":\"Python source that imports the files and exits non-zero unless they are right\"}";
+
+/// Instructions for the tasks of a proof-of-concept run.
+fn poc(kind: &str) -> String {
+    let task = match kind {
+        "experiment" => {
+            "ROLE: EXPERIMENTER. Test the hypothesis in input.statement. Return one JSON object and nothing else:\n\
+             {\"files\":{\"main.py\":\"source\"},\"notes\":\"the method and what decides the outcome\"}\n\
+             The service runs main.py. Print the measurements, then a last line that is exactly RESULT: SUPPORTED, \
+             RESULT: REFUTED or RESULT: INCONCLUSIVE. Compute that outcome from the measurements with a criterion \
+             fixed in the code. Never print a fixed outcome. Exit 0 in all three cases. Use fixed seeds and finish \
+             well within the time limit. Repair input.last_proof if there is one, using input.notes. If the \
+             hypothesis cannot be tested here, return STUCK followed by the reason."
+                .to_owned()
+        }
+        "assess" => {
+            "ROLE: ASSESSOR. input.candidate holds another agent's experiment: its code and the output the service \
+             recorded. input.measured is the outcome it printed. Check that the code really tests input.statement, \
+             that the criterion is fair and that the measurements support the outcome. Return one JSON object and \
+             nothing else:\n\
+             {\"analysis\":\"what was learned, with the numbers\",\"decision\":\"success\"}\n\
+             {\"analysis\":\"\",\"decision\":\"fail\"}\n\
+             {\"analysis\":\"\",\"decision\":\"children\",\"glue\":\"why these together settle the hypothesis\",\
+             \"experiments\":[{\"statement\":\"\",\"context\":\"\",\"difficulty\":3,\"uses\":[]}]}\n\
+             {\"analysis\":\"the flaw and how to fix it\",\"decision\":\"redo\"}\n\
+             Use only decisions in input.allowed.\n\
+             success: the hypothesis holds, as measured.\n\
+             fail: the hypothesis is false, as measured.\n\
+             children: this run cannot settle it, but 2 to 5 narrower experiments can. All of them must then succeed, \
+             so state each as a hypothesis you expect to hold.\n\
+             redo: the experiment itself is flawed."
+                .to_owned()
+        }
+        "build" => {
+            "ROLE: DEVELOPER. Build what input.statement asks for. Return one JSON object and nothing else:\n\
+             {\"files\":{\"name.py\":\"complete source\"},\"notes\":\"how it works and how it meets each constraint\"}\n\
+             Return every file the result needs, complete. Use the measured findings and the tested files in \
+             input.parts, copying the files you keep. The service puts your files in the working folder and runs \
+             each script in input.checks, which must exit 0. Solve the general problem. Never special-case the \
+             checks, exit early, or interfere with how they run. If input.last_proof failed, repair it using \
+             input.notes. If it cannot be built, return STUCK followed by the reason."
+                .to_owned()
+        }
+        "verify" => {
+            "ROLE: REFEREE. input.candidate is a proof of concept that you did not write. The service ran \
+             input.checks against it and they passed; the output is included. Read the code. Accept only if it does \
+             what input.statement asks, meets every entry of input.constraints, and passes the checks honestly, \
+             without special-casing them, exiting early or tampering with them. Do not demand anything that is not \
+             asked for. Start with ACCEPT, REJECT or FATAL, then a space and a specific rationale that covers each \
+             constraint. REJECT means repairable. FATAL means the approach is wrong."
+                .to_owned()
+        }
+        "glue" => {
+            "ROLE: REFEREE. input.subgoals is a plan for input.statement, and input.glue says how the parts lead to \
+             it. Developments start once the experiments before them have succeeded, and at the end the whole is \
+             assembled and tested. If the parts are all experiments, they must together settle the hypothesis in \
+             input.statement. Check that every statement is precise and testable, that the parts suffice, that each \
+             check tests its statement and is right, and that nothing conflicts with input.constraints. Reject only \
+             for a specific defect that would make the plan fail. Start with ACCEPT or REJECT, then a space and a \
+             rationale."
+                .to_owned()
+        }
+        "critique" => format!(
+            "ROLE: CRITIC. input.failure describes how work on this part failed. Find the root cause. Return one \
+             JSON object and nothing else:\n\
+             {{\"analysis\":\"the root cause\",\"decision\":\"retry\",\"advice\":\"a concrete change for the next attempt\"}}\n\
+             {{\"analysis\":\"\",\"decision\":\"reformulate\",\"advice\":\"what changed and why\",\"strategy\":{{\"title\":\"\",\
+             \"glue\":\"\",\"subgoals\":[{PARTS}]}}}}\n\
+             {{\"analysis\":\"\",\"decision\":\"drop\",\"advice\":\"why this line cannot work\"}}\n\
+             Use only decisions in input.allowed.\n\
+             retry: the part is right and a different step could work.\n\
+             reformulate: give the whole revised plan in input.strategy, with 1 to 5 parts. After a failed \
+             experiment, choose an alternative that the measurements support. Fix a wrong check. Copy sound parts, \
+             with their checks, unchanged so that their results are kept.\n\
+             drop: this line is hopeless."
+        ),
+        _ => format!(
+            "ROLE: PLANNER. Divide the goal into experiments and development. Do not solve it yourself. Return one \
+             JSON object and nothing else:\n\
+             {{\"analysis\":\"the main unknowns and the approach\",\"decision\":\"decompose\",\"strategies\":[{{\"title\":\"\",\
+             \"outline\":\"\",\"confidence\":0.5,\"glue\":\"how the parts lead to the goal\",\"subgoals\":[{PARTS}]}}]}}\n\
+             {{\"analysis\":\"\",\"decision\":\"direct\"}}\n\
+             decompose: normally one strategy, at most input.allowed.strategies, with 2 to 5 parts each. Put \
+             experiments first and use them for the decisions that could sink the goal, such as whether an approach \
+             is fast or accurate enough. Give each a hypothesis you expect to hold and a threshold that one short \
+             program can measure. Developments wait for the experiments before them and for the parts in uses \
+             (1-based). Workers see only their own part, its context, and the results of what it uses, so be exact \
+             about names and interfaces. Each check may only rely on what its statement specifies. A last step \
+             outside your plan assembles everything and runs input.checks, so do not add a part for it.\n\
+             direct: one worker can build it in one sitting. For the goal itself this is only possible after a plan \
+             was tried.\n\
+             Do not repeat strategies that input.notes reports as failed."
+        ),
+    };
+    format!("{POC}\n{task}")
+}
+
 pub fn instructions(kind: &str, requirement: &str, formal: bool) -> String {
+    if requirement == "poc" {
+        return poc(kind);
+    }
     let empirical = requirement == "empirical";
     let task = match kind {
         "prove" if formal => {
@@ -175,6 +285,61 @@ pub fn plan(text: &str, explorations: i64) -> Result<V> {
     Ok(v)
 }
 
+/// Extra rules for a plan or revision in a proof-of-concept run. Runs each check
+/// to see that it is valid and can fail.
+pub fn poc_strategies(items: &[V], within: &str, root: bool) -> Result<()> {
+    for s in items {
+        let parts = tree::list(&s["subgoals"]);
+        let count = |k: &str| parts.iter().filter(|p| p["kind"] == k).count();
+        if within == "experiment" {
+            continue;
+        }
+        ensure!(
+            count("experiment") + count("development") == parts.len(),
+            "each part needs the kind experiment or development"
+        );
+        ensure!(
+            !root || (count("experiment") > 0 && count("development") > 0),
+            "plan at least one experiment and one development"
+        );
+        for (n, p) in parts.iter().enumerate().filter(|(_, p)| p["kind"] == "development") {
+            let check = p["check"].as_str().unwrap_or_default();
+            ensure!(!check.trim().is_empty(), "development {} needs a check", n + 1);
+            sandbox::vet(&json!({"check.py":check}), &format!("the check of part {}", n + 1))?;
+        }
+    }
+    Ok(())
+}
+
+/// Reads submitted code.
+pub fn submission(text: &str) -> Result<V> {
+    let v = object(text)?;
+    sandbox::files(&v["files"])?;
+    ensure!(v["notes"].as_str().is_some_and(|s| !s.trim().is_empty()), "notes required");
+    Ok(v)
+}
+
+/// Reads an assessor's decision about an experiment.
+pub fn assessment(text: &str, allowed: &[&str]) -> Result<V> {
+    let v = object(text)?;
+    let filled = |v: &V| v.as_str().is_some_and(|s| !s.trim().is_empty());
+    ensure!(
+        v["decision"].as_str().is_some_and(|d| allowed.contains(&d)),
+        "decision must be one of {}",
+        allowed.join(", ")
+    );
+    ensure!(filled(&v["analysis"]), "analysis required");
+    if v["decision"] == "children" {
+        let items = tree::list(&v["experiments"]);
+        ensure!(filled(&v["glue"]), "children need glue");
+        ensure!(
+            (2..=5).contains(&items.len()) && items.iter().all(|x| filled(&x["statement"])),
+            "children needs 2 to 5 experiments with statements"
+        );
+    }
+    Ok(v)
+}
+
 /// Reads a critic's decision.
 pub fn critique(text: &str, allowed: &[&str]) -> Result<V> {
     let v = object(text)?;
@@ -215,10 +380,20 @@ pub fn deliver(
     let last = rejected.unwrap_or_default();
     let error = last["error"].as_str().unwrap_or_default().to_owned();
     ensure!(
-        matches!(item["task"].as_str(), Some("prove" | "plan" | "critique")),
+        matches!(
+            item["task"].as_str(),
+            Some("prove" | "plan" | "critique" | "experiment" | "build" | "assess")
+        ),
         Rejected(error.clone())
     );
-    finish(format!("STUCK No valid result after three tries. {error}"))
+    let mut report = format!("STUCK No valid result after three tries. {error}");
+    if matches!(item["task"].as_str(), Some("experiment" | "build")) {
+        // The next worker can repair the code instead of starting over.
+        let last = last["result"].as_str().unwrap_or_default();
+        report += "\n\nLast submission:\n";
+        report.extend(last.chars().take(30_000));
+    }
+    finish(report)
 }
 
 #[cfg(test)]

@@ -722,7 +722,10 @@ impl Task<'_> {
                     &[("language", &self.required), ("source", &[])],
                 )],
             )
-        } else if formal || matches!(item["task"].as_str(), Some("verify" | "glue")) {
+        } else if formal
+            || item["input"]["requirement"] == "poc" // the service runs the code
+            || matches!(item["task"].as_str(), Some("verify" | "glue"))
+        {
             (String::new(), vec![])
         } else {
             (

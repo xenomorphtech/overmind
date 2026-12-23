@@ -109,6 +109,13 @@ impl State {
         // Formal checks can take seconds. Release the DB lock, then recheck the
         // lease after the kernel exits. Never trust a worker-supplied verdict.
         let mut certificate = None;
+        if let Action::Run { command } = &a
+            && matches!(command, runs::Run::New { .. })
+        {
+            drop(db);
+            runs::vet_new(&serde_json::to_value(command)?)?;
+            db = self.conn.lock().unwrap();
+        }
         if let Action::Work {
             command: Work::Finish { id, result, .. },
         } = &a
@@ -116,9 +123,10 @@ impl State {
             access::Policy::load(&db, actor)?.authorize(&db, &a)?;
             let id = db::canonical(id)?;
             let t = db::get(&db, &id)?;
-            if runs::needs_kernel(&t, result)
-                && let Some(prop) = t["input"]["formal"].as_str()
-            {
+            let prop = t["input"]["formal"]
+                .as_str()
+                .filter(|_| runs::needs_kernel(&t, result));
+            if prop.is_some() || t["input"]["requirement"] == "poc" {
                 ensure!(
                     t["status"] == "active"
                         && t["owner"] == actor
@@ -126,13 +134,18 @@ impl State {
                     "claim first"
                 );
                 drop(db);
-                lean::check(prop, result)?;
+                let observed = if let Some(prop) = prop {
+                    lean::check(prop, result)?;
+                    Some(prop.to_owned())
+                } else {
+                    runs::observe(&t, result)?.map(|v| v.to_string())
+                };
                 db = self.conn.lock().unwrap();
                 ensure!(
                     db::get(&db, &id)?["version"] == t["version"],
                     "lease changed while verifying"
                 );
-                certificate = Some((id, result, prop.to_owned()));
+                certificate = observed.map(|v| (id, result, v));
             }
         }
         let tx = db.transaction()?;
@@ -254,6 +267,9 @@ impl State {
                     || p.starts_with("/api/attempts/")
                     || matches!(p, "/api/models" | "/api/capacity") =>
             {
+                if p == "/api/runs" && method == "POST" {
+                    runs::vet_new(&body)?;
+                }
                 let mut db = self.conn.lock().unwrap();
                 let tx = db.transaction()?;
                 let v = runs::http(&tx, &method, &url, body)?;
